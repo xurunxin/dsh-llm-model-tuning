@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      dsh_versions:
+        description: 'Comma-separated DSH runtime versions the compatibility guard must admit'
+        required: false
+        default: '0.2.2-rc.1'
 
 jobs:
   test:
@@ -14,7 +19,8 @@ jobs:
       matrix:
         # The plugin runs inside DSH on Node 20+; both ends of the supported
         # range are exercised so a language-level change cannot slip through.
-        node: [20, 22]
+        # DSH 0.2.2 ships a Node 24 runtime, so that end is covered too.
+        node: [20, 22, 24]
     steps:
       - uses: actions/checkout@v4
 
@@ -34,4 +40,7 @@ jobs:
           for file in test/*.mjs; do node --check "$file"; done
 
       - name: Test
+        env:
+          # A freshly pushed DSH build can be checked without editing the suite.
+          DSH_COMPAT_VERSIONS: ${{ inputs.dsh_versions }}
         run: npm test

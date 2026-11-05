@@ -6,7 +6,7 @@ Adds a per-model **reasoning-effort** and **multimodal input** editor to every c
 
 When that listing does not disclose a model's details — a bare OpenAI-style `{"id":…}` row, or one that names only a context window — the Host **completes the missing settings from [models.dev](https://models.dev/)**, matching decorated ids such as `xxx/gpt-6.1-sol`, `cn:deepseek-flash` or `cn:kimi-k3-1` to their catalog model instead of guessing from the raw string. Gateways that spell model detail differently are understood too: WorkBuddy-style `attachments`/`supports_images` feed `input`, and `reasoning_supported_efforts`/`supports_reasoning`/`only_reasoning` feed `reasoningEfforts`, so a WorkBuddy import carries the modalities and reasoning the gateway itself spells out even when the catalog is unreachable. The completion is shown in the dialog (`补全` badges and a summary line), never overrides what the gateway itself disclosed, and a models.dev outage only costs the completion — the import still succeeds. The selection dialog also **sizes itself to the model names** it lists, so a long id or display name is readable in full instead of hidden behind an ellipsis.
 
-> **Requires dsh 0.1.7 or newer.** This card writes settings through the `configForms` service; the older `settingsScope` service was removed in 0.1.7. The gateway import additionally uses the Connection exact Fetch-route registry (`ctx.connection.fetch.register`). See [Requirements](#requirements).
+> **Requires dsh 0.1.7 or newer.** This card writes settings through the `configForms` service; the older `settingsScope` service was removed in 0.1.7. The gateway import additionally uses the Connection exact Fetch-route registry (`ctx.connection.fetch.register`). The manifest declares that floor as `engines.dsh: ">=0.1.7"`, which DSH evaluates with prereleases included — see [Compatibility with DSH updates](#compatibility-with-dsh-updates).
 
 Reasoning effort is a *per-model* capability — the models under one provider disagree about it, so a provider-scoped control could only be set to a value some of them reject. This plugin keeps a per-model editor with its own granularity (including the wire spelling each level sends) and adds the gateway import that the shipped editor does not perform: it lists the route's own model entries, lets you choose which gateway models to add or overwrite, and edits two fields on each:
 
@@ -199,14 +199,72 @@ without reinstalling. A freshly installed bundle can activate through HMR; a
 replaced one needs a profile restart to load a fresh JavaScript module
 generation.
 
+## Compatibility with DSH updates
+
+Before a profile imports a bundle, DSH compares the runtime version against the
+bundle's manifest. `engines.dsh` decides alone, with prereleases included
+(`semver.satisfies(runtime, range, { includePrerelease: true })`); without it,
+every `@deepseek-ai/dsh` / `@deepseek-ai/dsh-*` peer must match the runtime. An
+unmet requirement is reported as `incompatible-version` and the bundle is
+**skipped at startup** — the plugin is still installed and selected, but nothing
+it provides loads. A DSH update therefore cannot be "waited out": an official
+bundle pinned to the previous build's exact peer versions needs the matching
+bundle version.
+
+| What this bundle declares | Why it survives an update |
+| --- | --- |
+| `engines.dsh: ">=0.1.7"` | A floor with no upper bound, so the 0.2.x nightly prereleases (verified against `0.2.1-rc.5` and the published `0.2.2-rc.1`) and later runtimes are admitted. |
+| No `@deepseek-ai/dsh*` peer dependency | No exact build pin can go stale. The only peer is `@deepseek-ai/cordis: ^4.0.1`, which covers both the 4.0.5 runtime and the 4.1.x runtime of 0.2.2. |
+| `engines.node: ">=20"` | Covers the Node 24 runtime that 0.2.2 requires. |
+
+The API surfaces this plugin uses were compared between 0.2.1-rc.5 and
+0.2.2-rc.1: `dsh-client-ui-settings`' `configForms` service (including
+`whileServed`) and `dsh-client-ui-settings-models`' slot contract are
+byte-identical, `dsh-client-connection`'s Fetch-route types are identical, and
+the `llm-pi-ai` model fields the card writes (`models` / `modelOverrides` /
+`defaultInput`, `input`, `reasoningEfforts`, capacities) are unchanged. The
+0.2.2 adapter adds provider-level `maxRequestImages` / `imageOffloadCountQuantum`
+fields and changes default capacities; path-addressed writes leave those fields
+untouched.
+
+To check the card's output against the **next runtime's real adapter schema**,
+install that adapter in a scratch directory and point the two schema-checked
+suites at it (both suites pass against `0.2.2-rc.1`; on Windows replace
+`/tmp/dsh-next` with a path such as `%TEMP%\dsh-next`):
+
+```sh
+npm install --prefix /tmp/dsh-next --no-save --ignore-scripts \
+  @deepseek-ai/dsh-llm-pi-ai@0.2.2-rc.1
+DSH_PI_AI_DIR=/tmp/dsh-next node test/integration.mjs
+DSH_PI_AI_DIR=/tmp/dsh-next node test/conformance.mjs
+```
+
+`test/compatibility.mjs` guards the declaration itself. Before publishing a
+plugin update after a new DSH build, run it with that runtime version:
+
+```sh
+DSH_COMPAT_VERSIONS=0.2.2-rc.1,0.3.0 npm test
+```
+
+For **other** bundles in the profile, upgrade them to the version that matches
+the running DSH (the plugin manager offers that exact install target). Do not
+substitute a `compatibility.json` version exemption: an exemption is an exact
+`package@version` → exact runtime grant, is not inherited by plugin upgrades or
+DSH upgrades, and DSH itself warns that forcing an incompatible plugin to load
+can cause crashes or data loss. Granting one requires the user's explicit,
+per-pair acknowledgement.
+
 ## Requirements
 
-- **dsh 0.1.7 or newer.** The card reads and writes settings through the
+- **dsh 0.1.7 or newer, declared as `engines.dsh: ">=0.1.7"`.** The card reads and writes settings through the
   `configForms` service (the older `settingsScope` service was removed in 0.1.7,
   and a card still injecting it never activates — the row simply waits forever;
   `test/bundle-contract.mjs` guards against that regression). The gateway import
   additionally needs the Connection exact Fetch-route registry
-  (`ctx.connection.fetch.register`), which the same runtime provides.
+  (`ctx.connection.fetch.register`), which the same runtime provides. Verified
+  against the installed `0.2.1-rc.5` and the published `0.2.2-rc.1` packages;
+  `test/compatibility.mjs` guards that the declared range keeps admitting newly
+  pushed runtimes. See [Compatibility with DSH updates](#compatibility-with-dsh-updates).
 - The `llm-pi-ai` adapter must be composed, since it owns the settings namespace
   this card edits and the provider profiles the import route reads. The card
   follows it with `configForms.whileServed`, so a deployment without that
@@ -234,7 +292,7 @@ generation.
 npm test
 ```
 
-Seven suites, all offline, no dependencies to install:
+Eight suites, all offline, no dependencies to install:
 
 | Suite | What it proves |
 | --- | --- |
@@ -245,6 +303,7 @@ Seven suites, all offline, no dependencies to install:
 | `test/integration.mjs` | The **exact section the card wrote** is accepted by the **real** `llm-pi-ai` `Config` schema — including a section written after an import confirmed through the selection dialog, an idempotent second import, a managed-field overwrite that clears a no-longer-disclosed value, and an imported `modelOverrides` update. |
 | `test/conformance.mjs` | Document shapes, and the refusals the card reproduces, checked against that same real schema. |
 | `test/bundle-contract.mjs` | The bundle satisfies the loader's registration protocol and requires nothing outside the module baseline. |
+| `test/compatibility.mjs` | The manifest's `engines.dsh` range admits every supported and upcoming DSH runtime (prereleases included), no exact DSH peer pin can go stale, the Node floor covers the next runtime, and the client still injects the current settings transport. Set `DSH_COMPAT_VERSIONS` to check a freshly pushed build. |
 
 The schema-checked suites need an installed `@deepseek-ai/dsh-llm-pi-ai` to
 compare against. `test/dsh-adapter.mjs` locates one from `DSH_PROFILE_DIR`,
