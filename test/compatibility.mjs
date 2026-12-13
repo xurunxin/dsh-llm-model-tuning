@@ -33,7 +33,7 @@ const root = join(here, "..")
 const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"))
 
 /** Runtime versions the declaration must admit: floor, installed, next nightly. */
-const KNOWN_VERSIONS = ["0.1.7", "0.2.1-rc.5", "0.2.2-rc.1"]
+const KNOWN_VERSIONS = ["0.1.7", "0.2.1-rc.5", "0.2.2-rc.1", "0.2.2-rc.5", "0.3.0-rc.1"]
 const extra = (process.env.DSH_COMPAT_VERSIONS ?? "").split(",").map((value) => value.trim()).filter(Boolean)
 const runtimeVersions = [...new Set([...KNOWN_VERSIONS, ...extra])]
 

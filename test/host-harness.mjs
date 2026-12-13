@@ -98,12 +98,17 @@ function makeCtx(options = {}) {
  * Mount the plugin on a fresh stub context for one saved provider profile.
  * @param profile - the `llm-pi-ai` provider section to resolve.
  * @param options - descriptor overrides and credential override.
+ * @param options.rowBacked - serve the profile as a DSH 0.3.0+ provider row:
+ *   the descriptor's value IS the profile (`provider` plus the profile fields)
+ *   instead of the adapter row's `providers` dict.
  * @returns the stub harness with the registered route.
  */
 function mount(profile = DEMO_PROFILE, options = {}) {
   const descriptor = {
     ns: options.ns ?? "llm-pi-ai",
-    value: { providers: { magpie: profile } },
+    value: options.rowBacked === true
+      ? { provider: "magpie", ...profile }
+      : { providers: { magpie: profile } },
   }
   const harness = makeCtx({
     descriptors: options.descriptors ?? [descriptor],
@@ -342,6 +347,26 @@ check("an explicit settingsNs selects which descriptor is searched", async () =>
     assert.equal(payload.modelsDev.matched, 0)
     assert.deepEqual(payload.modelsDev.unmatched, ["m"])
   })
+})
+
+check("a provider row's own namespace is resolved without a providers dict", async () => {
+  resetModelsDevCache()
+  const { stub, calls } = routedFetch({ gateway: { data: [{ id: "m" }] }, catalog: modelsDevFixture })
+  const harness = mount(DEMO_PROFILE, { ns: "llm-pi-ai-magpie", rowBacked: true })
+  await withGlobalFetch(stub, async () => {
+    const { status, payload } = await post(harness, { provider: "magpie", settingsNs: "llm-pi-ai-magpie" })
+    assert.equal(status, 200)
+    assert.deepEqual(payload.models, [{ id: "m" }])
+    assert.equal(calls[0].url, GATEWAY_URL)
+    assert.equal(harness.credentialCalls.length, 1)
+  })
+})
+
+check("a provider row declaring another route is refused", async () => {
+  const harness = mount(DEMO_PROFILE, { ns: "llm-pi-ai-other", rowBacked: true })
+  const { status, payload } = await post(harness, { provider: "other", settingsNs: "llm-pi-ai-other" })
+  assert.equal(status, 400)
+  assert.match(payload.message, /未找到供应商/)
 })
 
 check("a profile without apiKeyEnv is fetched unauthenticated", async () => {

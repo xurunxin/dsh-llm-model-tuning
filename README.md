@@ -213,9 +213,9 @@ bundle version.
 
 | What this bundle declares | Why it survives an update |
 | --- | --- |
-| `engines.dsh: ">=0.1.7"` | A floor with no upper bound, so the 0.2.x nightly prereleases (verified against `0.2.1-rc.5` and the published `0.2.2-rc.1`) and later runtimes are admitted. |
-| No `@deepseek-ai/dsh*` peer dependency | No exact build pin can go stale. The only peer is `@deepseek-ai/cordis: ^4.0.1`, which covers both the 4.0.5 runtime and the 4.1.x runtime of 0.2.2. |
-| `engines.node: ">=20"` | Covers the Node 24 runtime that 0.2.2 requires. |
+| `engines.dsh: ">=0.1.7"` | A floor with no upper bound, so the 0.2.x and 0.3.x nightly prereleases (verified against `0.2.1-rc.5`, `0.2.2-rc.1`, `0.2.2-rc.5` and `0.3.0-rc.1`) and later runtimes are admitted. |
+| No `@deepseek-ai/dsh*` peer dependency | No exact build pin can go stale. The only peer is `@deepseek-ai/cordis: ^4.0.1`, which covers the 4.0.5 runtime, the 4.1.x runtime of 0.2.2 and the 4.2.x runtime of 0.3.0. |
+| `engines.node: ">=20"` | Covers the Node 24 runtime that 0.3.0 requires (24.22.3 or newer in the 24.x line). |
 
 The API surfaces this plugin uses were compared between 0.2.1-rc.5 and
 0.2.2-rc.1: `dsh-client-ui-settings`' `configForms` service (including
@@ -227,14 +227,41 @@ the `llm-pi-ai` model fields the card writes (`models` / `modelOverrides` /
 fields and changes default capacities; path-addressed writes leave those fields
 untouched.
 
+### 0.3.0: providers can be their own plugin rows
+
+0.3.0-rc.1 adds `@deepseek-ai/dsh-llm-pi-ai/provider`: a deployment may declare
+one route as its own Loader row (row id `llm-pi-ai-<route>`, config `provider`
+plus the profile fields laid out flat) instead of an entry of the `llm-pi-ai`
+adapter row's `providers` dict. The Models page publishes such a route with
+`settingsNs: '<row id>'` and an empty `settingsPath` — the section *is* the
+profile.
+
+The card therefore no longer assumes where a profile lives. It reads the
+dispatched `provider` row's `settingsNs`/`settingsPath`, binds that namespace's
+`configForms` form, and names the same namespace in its import request; the host
+route resolves either shape (a `providers` dict entry, or the section itself
+when the namespace has no `providers` dict and its `provider` field matches the
+requested route). Dict-declared routes keep the address they always had, so the
+same build works on 0.2.x and 0.3.x.
+
+Every other surface this plugin touches — `settings.describe({ redactSecrets })`,
+`credentials.resolve`, `connection.fetch.register`, `window.__ModuleLoader__.load`,
+`ctx.slots` and `ctx.configForms` — is unchanged in 0.3.0-rc.1, the
+`settings.models.provider-card` owner props are identical, and the card uses
+neither React 19's removed APIs nor the new `useTheme`/`useMediaQuery`/`useMobile`
+props (it themes through CSS custom properties). The 0.3.0 image-budget fields
+(`requestImageBudgetCount`, `requestImageMaxDimension`, and `requestImageMaxBytes`
+losing its default) are route-level settings this card does not edit; reach them
+from `settings.yaml`.
+
 To check the card's output against the **next runtime's real adapter schema**,
 install that adapter in a scratch directory and point the two schema-checked
-suites at it (both suites pass against `0.2.2-rc.1`; on Windows replace
+suites at it (both suites pass against `0.2.2-rc.5` and `0.3.0-rc.1`; on Windows replace
 `/tmp/dsh-next` with a path such as `%TEMP%\dsh-next`):
 
 ```sh
 npm install --prefix /tmp/dsh-next --no-save --ignore-scripts \
-  @deepseek-ai/dsh-llm-pi-ai@0.2.2-rc.1
+  @deepseek-ai/dsh-llm-pi-ai@0.3.0-rc.1
 DSH_PI_AI_DIR=/tmp/dsh-next node test/integration.mjs
 DSH_PI_AI_DIR=/tmp/dsh-next node test/conformance.mjs
 ```
@@ -243,7 +270,7 @@ DSH_PI_AI_DIR=/tmp/dsh-next node test/conformance.mjs
 plugin update after a new DSH build, run it with that runtime version:
 
 ```sh
-DSH_COMPAT_VERSIONS=0.2.2-rc.1,0.3.0 npm test
+DSH_COMPAT_VERSIONS=0.2.2-rc.5,0.3.0-rc.1 npm test
 ```
 
 For **other** bundles in the profile, upgrade them to the version that matches

@@ -982,11 +982,24 @@ function canonical(value) {
  *   The real `configForms.whileServed` registers the contribution only while a
  *   watched namespace is served, so `false` reproduces a deployment without the
  *   pi-ai adapter.
+ * @param options.rowBacked - reproduce the DSH 0.3.0+ shape where the route is
+ *   served by its own provider row: the profile is the namespace section
+ *   itself (`settingsPath: []`) under the row's own namespace, not an entry of
+ *   the adapter row's `providers` dict.
  */
-function boot({ user = fixtureUser(), provider = "exampleGateway", writable = true, refuse = false, served = true } = {}) {
+function boot({
+  user = fixtureUser(),
+  provider = "exampleGateway",
+  writable = true,
+  refuse = false,
+  served = true,
+  rowBacked = false,
+} = {}) {
   const fake = createReact()
   const exports = loadBundle(fake.React)
-  const form = makeForm(user, { writable, refuse })
+  const namespace = rowBacked ? `llm-pi-ai-${provider}` : "llm-pi-ai"
+  const section = rowBacked ? { provider, ...user.providers[provider] } : user
+  const form = makeForm(section, { writable, refuse })
 
   let renderCard
   const cleanups = []
@@ -1001,8 +1014,8 @@ function boot({ user = fixtureUser(), provider = "exampleGateway", writable = tr
     },
   }
   const configForms = {
-    get: (namespace) => {
-      if (namespace !== "llm-pi-ai") throw new Error(`harness: unexpected form namespace "${namespace}"`)
+    get: (requested) => {
+      if (requested !== namespace) throw new Error(`harness: unexpected form namespace "${requested}"`)
       return form
     },
     whileServed: (namespaces, register) => {
@@ -1027,12 +1040,12 @@ function boot({ user = fixtureUser(), provider = "exampleGateway", writable = tr
   if (served && renderCard === undefined) throw new Error("harness: plugin registered no card")
 
   const profile = user.providers[provider]
-  const settingsPath = ["providers", provider]
+  const settingsPath = rowBacked ? [] : ["providers", provider]
   const ownerProps = {
     provider: {
       provider,
       displayName: profile?.displayName ?? provider,
-      settingsNs: "llm-pi-ai",
+      settingsNs: namespace,
       settingsPath,
       active: true,
     },
@@ -1043,7 +1056,7 @@ function boot({ user = fixtureUser(), provider = "exampleGateway", writable = tr
     if (renderCard === undefined) return null
     return fake.render(() => fake.React.createElement(renderCard, ownerProps))
   }
-  return { exports, form, draw, provider, settingsPath, user, cleanups, registered: renderCard !== undefined }
+  return { exports, form, draw, provider, namespace, settingsPath, user, cleanups, registered: renderCard !== undefined }
 }
 
 /** Expand the card if it is not already expanded, and return its tree. */
@@ -1060,7 +1073,9 @@ function opened(handle) {
 /** Read the stored profile out of the scope's user layer. */
 function storedProfile(handle) {
   const stored = handle.form.stored()
-  return stored.providers[handle.provider]
+  // A provider row's profile is the section itself; an adapter-dict route's
+  // profile sits under `providers.<route>`.
+  return handle.settingsPath.length === 0 ? stored : stored.providers[handle.provider]
 }
 
 /**
@@ -1165,6 +1180,43 @@ check("registers as a provider-card contribution named after the plugin", () => 
     "the collapsed card explains itself",
   )
   assert(textOf(tree).includes("展开配置"), "a collapsed card can be expanded")
+})
+
+check("renders a route served by its own provider row (DSH 0.3.0+)", () => {
+  const handle = boot({ rowBacked: true })
+  const tree = opened(handle)
+  assert(textOf(tree).includes("模型调优"), "the card renders for a row-backed route")
+  assert(textOf(tree).includes("模型（2）"), "the row-backed route's models are listed")
+  assertEqual(modelRows(tree).length, 2, "both stored models are shown")
+})
+
+check("saves a row-backed route at its section root", async () => {
+  const handle = boot({ rowBacked: true })
+  let { tree, row } = expandModel(handle, 0)
+  toggleChoice(choice(row, "图片"))
+  tree = handle.draw()
+  click(button(tree, "保存"))
+  await settle(() => handle.form.calls.length > 0)
+
+  const stored = handle.form.stored()
+  assertEqual(stored.providers, undefined, "a provider row writes no providers dict")
+  assertEqual(stored.models[0].input, ["text", "image"], "the edit lands at the section root")
+  assertEqual(stored.provider, "exampleGateway", "the row's own route key survives the write")
+})
+
+check("asks the import route for the row's own namespace", async () => {
+  const handle = boot({ rowBacked: true })
+  const stub = stubFetch(pickerAnswer)
+  try {
+    await openPicker(handle)
+    assertEqual(
+      JSON.parse(stub.calls[0].init.body),
+      { provider: "exampleGateway", settingsNs: "llm-pi-ai-exampleGateway" },
+      "a row-backed route imports through its own settings namespace",
+    )
+  } finally {
+    stub.restore()
+  }
 })
 
 check("expands and collapses the card through its header toggle", () => {
@@ -1413,10 +1465,16 @@ check("a read-only document disables every control", () => {
   }
 })
 
-check("does not render for a provider outside its namespace", () => {
+/**
+ * Mount the client half against a bare context and return its registered card
+ * render function, for tests that drive the seat with hand-built owner props.
+ * @param user - the stored user section the fake form serves.
+ * @returns the component the plugin registered on the provider-card seat.
+ */
+function mountCard(user = fixtureUser()) {
   const fake = createReact()
   const exports = loadBundle(fake.React)
-  const form = makeForm(fixtureUser())
+  const form = makeForm(user)
   let renderCard
   exports.apply({
     effect: (callback) => {
@@ -1439,13 +1497,28 @@ check("does not render for a provider outside its namespace", () => {
       },
     },
   })
+  return { fake, form, renderCard }
+}
+
+check("reads the card's own namespace instead of assuming the adapter row", () => {
+  const { fake, renderCard } = mountCard()
+  // DSH 0.3.0 serves a route from its own provider row: the namespace is the
+  // row id and the profile is the section root. The old `settingsNs` filter
+  // would have hidden the card here.
   const tree = fake.render(() =>
     fake.React.createElement(renderCard, {
-      provider: { provider: "x", settingsNs: "llm-deepseek", settingsPath: [] },
+      provider: { provider: "exampleGateway", settingsNs: "llm-pi-ai-exampleGateway", settingsPath: [] },
       configured: true,
     }),
   )
-  assertEqual(tree, null, "no card for a foreign namespace")
+  assert(tree !== null, "a provider row's card is not filtered out")
+  assert(textOf(tree).includes("模型调优"), "the row-backed card renders")
+})
+
+check("renders nothing when the dispatch carries no route id", () => {
+  const { fake, renderCard } = mountCard()
+  const tree = fake.render(() => fake.React.createElement(renderCard, { configured: true }))
+  assertEqual(tree, null, "no card without a route id")
 })
 
 check("registers nothing when the Host does not serve the pi-ai namespace", () => {
