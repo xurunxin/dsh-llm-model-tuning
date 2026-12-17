@@ -1220,6 +1220,9 @@ check("the Tailscale panel reads the Host status and connects with an auth key",
     assert(textOf(tree).includes("Tailscale 网络"), "the panel shows its title")
     assert(textOf(tree).includes("已断开"), "the Host's backend state is rendered")
     assert(textOf(tree).includes("tskey-auth-…") === false, "placeholder text is an attribute, not visible text")
+    const refresh = button(tree, "刷新 Tailscale 状态")
+    assertEqual(refresh.props.className, "dsh-mtune-icon-button", "the refresh control is an icon button")
+    assertEqual(findAll(refresh, (node) => node.type === "svg").length, 1, "the refresh button carries an icon")
 
     const keyInput = input(tree, "tskey-auth-…")
     keyInput.props.onChange({ target: { value: "tskey-auth-test" } })
