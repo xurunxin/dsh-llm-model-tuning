@@ -1002,14 +1002,17 @@ function boot({
   const form = makeForm(section, { writable, refuse })
 
   let renderCard
+  const registrations = new Map()
   const cleanups = []
   const slots = {
     inject(_name, callback) {
       callback()
       return () => {}
     },
-    register(_options, component) {
-      renderCard = component
+    register(options, component) {
+      const slotName = options?.name ?? ""
+      registrations.set(slotName, { options, component })
+      if (slotName === "settings.models.provider-card") renderCard = component
       return () => {}
     },
   }
@@ -1056,7 +1059,7 @@ function boot({
     if (renderCard === undefined) return null
     return fake.render(() => fake.React.createElement(renderCard, ownerProps))
   }
-  return { exports, form, draw, provider, namespace, settingsPath, user, cleanups, registered: renderCard !== undefined }
+  return { exports, fake, form, draw, provider, namespace, settingsPath, user, cleanups, registrations, registered: renderCard !== undefined }
 }
 
 /** Expand the card if it is not already expanded, and return its tree. */
@@ -1180,6 +1183,76 @@ check("registers as a provider-card contribution named after the plugin", () => 
     "the collapsed card explains itself",
   )
   assert(textOf(tree).includes("展开配置"), "a collapsed card can be expanded")
+})
+
+check("registers the Tailscale panel on the settings.models.footer seat", () => {
+  const handle = boot()
+  const footer = handle.registrations.get("settings.models.footer")
+  assert(footer !== undefined, "the footer seat has a registration")
+  assertEqual(footer.options.id, "llm-model-tuning-tailscale", "the panel registers its own id")
+})
+
+check("the Tailscale panel reads the Host status and connects with an auth key", async () => {
+  const handle = boot()
+  const footer = handle.registrations.get("settings.models.footer")
+  const answers = {
+    status: {
+      ok: true, installed: true, backendState: "Stopped", tailscaleIpv4: "", dnsName: "", tailnetName: "",
+      authUrl: "", health: [], commandError: "", config: { hasAuthKey: false, hostname: "", acceptRoutes: true },
+    },
+    connect: {
+      ok: true, installed: true, backendState: "Running", tailscaleIpv4: "100.77.217.65",
+      dnsName: "darkflame.tail86c561.ts.net", tailnetName: "xurunxin@gmail.com",
+      authUrl: "", health: [], commandError: "", config: { hasAuthKey: true, hostname: "my-host", acceptRoutes: true },
+    },
+  }
+  const stub = stubFetch(({ init }) => {
+    const body = JSON.parse(init.body)
+    return jsonResponse(answers[body.action] ?? { ok: false, message: `unexpected action ${body.action}` })
+  })
+  try {
+    const drawPanel = () => handle.fake.render(() => handle.fake.React.createElement(footer.component, {}))
+    drawPanel()
+    await settle(() => textOf(drawPanel()).includes("已断开"))
+    let tree = drawPanel()
+
+    assertEqual(stub.calls[0].url, "api/dsh-llm-model-tuning/tailscale", "the panel posts to its own route")
+    assert(textOf(tree).includes("Tailscale 网络"), "the panel shows its title")
+    assert(textOf(tree).includes("已断开"), "the Host's backend state is rendered")
+    assert(textOf(tree).includes("tskey-auth-…") === false, "placeholder text is an attribute, not visible text")
+
+    const keyInput = input(tree, "tskey-auth-…")
+    keyInput.props.onChange({ target: { value: "tskey-auth-test" } })
+    tree = drawPanel()
+    click(button(tree, "连接"))
+    await settle(() => textOf(drawPanel()).includes("已连接"))
+
+    const connectBody = JSON.parse(stub.calls[1].init.body)
+    assertEqual(connectBody.action, "connect", "the button posts the connect action")
+    assertEqual(connectBody.authKey, "tskey-auth-test", "the typed auth key travels with connect")
+    assertEqual(connectBody.acceptRoutes, true, "the checkbox value travels too")
+    tree = drawPanel()
+    assert(textOf(tree).includes("已连接"), "the refreshed status is rendered")
+    assert(textOf(tree).includes("darkflame.tail86c561.ts.net"), "the tailnet address is shown")
+    assert(textOf(tree).includes("100.77.217.65"), "the Tailscale address is shown")
+  } finally {
+    stub.restore()
+  }
+})
+
+check("the Tailscale panel shows a failed Host answer instead of throwing", async () => {
+  const handle = boot()
+  const footer = handle.registrations.get("settings.models.footer")
+  const stub = stubFetch(() => jsonResponse({ ok: false, message: "未找到 tailscale 命令" }, 502))
+  try {
+    const drawPanel = () => handle.fake.render(() => handle.fake.React.createElement(footer.component, {}))
+    drawPanel()
+    await settle(() => textOf(drawPanel()).includes("未找到 tailscale 命令"))
+    const tree = drawPanel()
+    assert(textOf(tree).includes("未找到 tailscale 命令"), "the Host message is visible")
+  } finally {
+    stub.restore()
+  }
 })
 
 check("renders a route served by its own provider row (DSH 0.3.0+)", () => {
@@ -1492,8 +1565,8 @@ function mountCard(user = fixtureUser()) {
     },
     slots: {
       inject: (_name, callback) => callback(),
-      register: (_options, component) => {
-        renderCard = component
+      register: (options, component) => {
+        if (options?.name === "settings.models.provider-card") renderCard = component
       },
     },
   })

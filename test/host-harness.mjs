@@ -26,8 +26,10 @@ import {
   name,
   resetModelsDevCache,
 } from "../lib/index.js"
+import { TAILSCALE_RECORD_KEY, setTailscaleRunner } from "../lib/tailscale.js"
 
 const ROUTE = "/api/dsh-llm-model-tuning/models"
+const TAILSCALE_ROUTE = "/api/dsh-llm-model-tuning/tailscale"
 const TEST_KEY = "magpie-live-test-key-123456"
 const GATEWAY_URL = "http://gateway.test/v1/models"
 const fixture = JSON.parse(readFileSync(new URL("./fixtures/magpie-models.json", import.meta.url), "utf8"))
@@ -60,6 +62,7 @@ function makeCtx(options = {}) {
   const effects = []
   const credentialCalls = []
   const describeCalls = []
+  const records = options.records ?? new Map()
   const ctx = {
     effect(execute, label) {
       const disposer = execute()
@@ -77,6 +80,17 @@ function makeCtx(options = {}) {
         credentialCalls.push(ref)
         return options.credential === undefined ? undefined : options.credential(ref)
       },
+      async readRecord(key) {
+        return records.get(key)
+      },
+      async modifyRecord(key, mutate) {
+        const next = await mutate(records.get(key))
+        if (next !== undefined) records.set(key, next)
+        return records.get(key)
+      },
+      async deleteRecord(key) {
+        records.delete(key)
+      },
     },
     connection: {
       fetch: {
@@ -91,7 +105,7 @@ function makeCtx(options = {}) {
     },
     logger: { debug() {}, info() {}, warn() {}, error() {} },
   }
-  return { ctx, routes, effects, credentialCalls, describeCalls }
+  return { ctx, routes, effects, credentialCalls, describeCalls, records }
 }
 
 /**
@@ -113,6 +127,7 @@ function mount(profile = DEMO_PROFILE, options = {}) {
   const harness = makeCtx({
     descriptors: options.descriptors ?? [descriptor],
     credential: options.credential ?? (() => ({ value: TEST_KEY, source: "file" })),
+    records: options.records,
   })
   if (options.describeError !== undefined) {
     harness.ctx.settings.describe = async () => {
@@ -120,7 +135,7 @@ function mount(profile = DEMO_PROFILE, options = {}) {
     }
   }
   apply(harness.ctx)
-  assert.equal(harness.routes.length, 1, "apply() must register exactly one route")
+  assert.equal(harness.routes.length, 2, "apply() must register both routes")
   return harness
 }
 
@@ -259,19 +274,21 @@ check("the module exports the host contract surface", () => {
   assert.equal(typeof matchModelsDevModel, "function")
 })
 
-check("apply registers the exact route and effect disposal unregisters it", () => {
+check("apply registers the exact routes and effect disposal unregisters them", () => {
   const harness = mount()
-  const [route] = harness.routes
-  assert.equal(route.path, ROUTE)
-  assert.deepEqual(route.methods, ["POST"])
-  assert.equal(route.requestBody, "buffered")
-  assert.equal(typeof route.fetch, "function")
-  assert.equal(harness.effects.length, 1)
-  assert.ok(harness.effects[0].label.includes(ROUTE), "effect label should name the route")
-  assert.equal(typeof harness.effects[0].dispose, "function")
-  // The real Connection service validates the path as /api/<segment>/... .
-  assert.match(ROUTE, /^\/api\/(?:[A-Za-z0-9_$.-]+\/)+[A-Za-z0-9_$.-]+$/)
+  assert.equal(harness.routes.length, 2)
+  for (const route of harness.routes) {
+    assert.deepEqual(route.methods, ["POST"])
+    assert.equal(route.requestBody, "buffered")
+    assert.equal(typeof route.fetch, "function")
+    assert.match(route.path, /^\/api\/(?:[A-Za-z0-9_$.-]+\/)+[A-Za-z0-9_$.-]+$/)
+  }
+  assert.deepEqual(harness.routes.map((route) => route.path).sort(), [ROUTE, TAILSCALE_ROUTE].sort())
+  assert.equal(harness.effects.length, 2)
+  for (const effect of harness.effects) assert.equal(typeof effect.dispose, "function")
   harness.effects[0].dispose()
+  assert.equal(harness.routes.length, 1)
+  harness.effects[1].dispose()
   assert.equal(harness.routes.length, 0)
 })
 
@@ -1093,6 +1110,156 @@ check("discoverGatewayModels enforces the fetch timeout", async () => {
       return true
     },
   )
+})
+
+/* ------------------------------------------------------- tailscale route */
+
+/** POST to the Tailscale route (never the models route). */
+async function postTailscale(harness, body) {
+  const route = harness.routes.find((candidate) => candidate.path === TAILSCALE_ROUTE)
+  assert.ok(route !== undefined, "the Tailscale route is registered")
+  const response = await route.fetch(
+    new Request(`http://dsh.test${TAILSCALE_ROUTE}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: typeof body === "string" ? body : JSON.stringify(body),
+    }),
+  )
+  const text = await response.text()
+  return { status: response.status, text, payload: JSON.parse(text) }
+}
+
+/** The default `tailscale status --json` answer for these tests. */
+function runningStatus() {
+  return {
+    ok: true,
+    code: 0,
+    stdout: JSON.stringify({
+      BackendState: "Running",
+      TailscaleIPs: ["100.77.217.65", "fd7a:115c:a1e0::2b01:d998"],
+      Self: { DNSName: "darkflame.tail86c561.ts.net.", HostName: "DarkFlame" },
+      CurrentTailnet: { Name: "xurunxin@gmail.com", MagicDNSSuffix: "tail86c561.ts.net" },
+      Version: "1.104.7",
+      Health: [],
+    }),
+    stderr: "",
+    missing: false,
+  }
+}
+
+check("the Tailscale status action reports the CLI state and the stored config, never the key", async () => {
+  const records = new Map()
+  records.set(TAILSCALE_RECORD_KEY, {
+    kind: "grant",
+    payload: { authKey: "tskey-auth-secret", hostname: "gw", acceptRoutes: false },
+  })
+  const harness = mount(DEMO_PROFILE, { records })
+  setTailscaleRunner(async (argv) => {
+    assert.deepEqual(argv, ["status", "--json"])
+    return runningStatus()
+  })
+  try {
+    const { status, text, payload } = await postTailscale(harness, { action: "status" })
+    assert.equal(status, 200)
+    assert.equal(payload.ok, true)
+    assert.equal(payload.installed, true)
+    assert.equal(payload.backendState, "Running")
+    assert.equal(payload.dnsName, "darkflame.tail86c561.ts.net")
+    assert.equal(payload.config.hasAuthKey, true)
+    assert.equal(payload.config.hostname, "gw")
+    assert.equal(payload.config.acceptRoutes, false)
+    assert.ok(!text.includes("tskey-auth-secret"), "the response never contains the auth key")
+  } finally {
+    setTailscaleRunner(undefined)
+  }
+})
+
+check("the Tailscale save action writes the record and answers the summary", async () => {
+  const harness = mount()
+  setTailscaleRunner(async () => runningStatus())
+  try {
+    const { status, payload } = await postTailscale(harness, {
+      action: "save",
+      authKey: "tskey-auth-new",
+      hostname: "gw",
+      acceptRoutes: true,
+    })
+    assert.equal(status, 200)
+    assert.equal(payload.config.hasAuthKey, true)
+    assert.equal(payload.config.hostname, "gw")
+    assert.equal(payload.config.acceptRoutes, true)
+    assert.equal(harness.records.get(TAILSCALE_RECORD_KEY).payload.authKey, "tskey-auth-new")
+  } finally {
+    setTailscaleRunner(undefined)
+  }
+})
+
+check("the Tailscale forget action deletes the record", async () => {
+  const records = new Map()
+  records.set(TAILSCALE_RECORD_KEY, { kind: "grant", payload: { authKey: "tskey-auth-old" } })
+  const harness = mount(DEMO_PROFILE, { records })
+  setTailscaleRunner(async () => runningStatus())
+  try {
+    const { status, payload } = await postTailscale(harness, { action: "forget" })
+    assert.equal(status, 200)
+    assert.equal(payload.config.hasAuthKey, false)
+    assert.equal(harness.records.has(TAILSCALE_RECORD_KEY), false)
+  } finally {
+    setTailscaleRunner(undefined)
+  }
+})
+
+check("the Tailscale connect action runs tailscale up with the key and answers the new state", async () => {
+  const harness = mount()
+  const calls = []
+  setTailscaleRunner(async (argv) => {
+    calls.push(argv.join(" "))
+    if (argv[0] === "status") {
+      const state = calls.filter((call) => call.startsWith("status")).length === 1 ? "NeedsLogin" : "Running"
+      return { ok: true, code: 0, stdout: JSON.stringify({ BackendState: state, TailscaleIPs: state === "Running" ? ["100.1.2.3"] : [] }), stderr: "", missing: false }
+    }
+    return { ok: true, code: 0, stdout: "", stderr: "", missing: false }
+  })
+  try {
+    const { status, payload } = await postTailscale(harness, {
+      action: "connect",
+      authKey: "tskey-auth-connect",
+      hostname: "gw-host",
+      acceptRoutes: true,
+    })
+    assert.equal(status, 200)
+    assert.equal(payload.backendState, "Running")
+    assert.equal(payload.tailscaleIpv4, "100.1.2.3")
+    assert.equal(harness.records.get(TAILSCALE_RECORD_KEY).payload.authKey, "tskey-auth-connect")
+    assert.ok(calls[1].startsWith("up --auth-key=file:"), "the CLI got the key through a file argument")
+    assert.ok(calls.includes("set --hostname=gw-host"))
+    assert.ok(calls.includes("set --accept-routes=true"))
+  } finally {
+    setTailscaleRunner(undefined)
+  }
+})
+
+check("the Tailscale route answers a missing auth key with 400 and an unknown action with 400", async () => {
+  const harness = mount()
+  setTailscaleRunner(async (argv) => {
+    if (argv[0] === "status") {
+      return { ok: true, code: 0, stdout: JSON.stringify({ BackendState: "NeedsLogin" }), stderr: "", missing: false }
+    }
+    return { ok: true, code: 0, stdout: "", stderr: "", missing: false }
+  })
+  try {
+    const missingKey = await postTailscale(harness, { action: "connect" })
+    assert.equal(missingKey.status, 400)
+    assert.equal(missingKey.payload.ok, false)
+    assert.match(missingKey.payload.message, /Auth Key/)
+  } finally {
+    setTailscaleRunner(undefined)
+  }
+  const unknown = await postTailscale(harness, { action: "dance" })
+  assert.equal(unknown.status, 400)
+  assert.equal(unknown.payload.ok, false)
+  const badBody = await postTailscale(harness, "not json")
+  assert.equal(badBody.status, 400)
 })
 
 /* ---------------------------------------------------------------- runner --- */

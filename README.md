@@ -138,13 +138,61 @@ In the dialog, a completion hint (`已通过 models.dev 自动补全 N 个模型
 
 The dialog no longer fixes its width at 380 px: it estimates the room the longest candidate id and display name need (CJK counted double), clamps the result to 380–920 px, and caps it at the viewport (`calc(100vw - 48px)`). Candidate ids and names wrap instead of being ellipsized — each row also carries a `title` with the full `id · name` — and the width is computed over **all** candidates, so typing in `搜索模型` never makes the dialog jump.
 
+## Tailscale 网络 — connect gateways inside a tailnet
+
+A model gateway that lives inside a Tailscale tailnet (a `100.x.y.z` address or
+a `*.ts.net` MagicDNS name) is reachable only while this machine is on that
+tailnet. The **Tailscale 网络** panel at the bottom of Settings → Models reads
+the local `tailscale` CLI state and can bring the network up with an auth key:
+
+1. Paste a Tailscale auth key (`tskey-auth-…`, from the admin console's Keys
+   page) into **Auth Key**. It is stored in the `credentials` service as the
+   `llm-model-tuning/tailscale` record — never in `settings.yaml` and never
+   echoed back to the browser.
+2. Optionally set a `主机名` (applied with `tailscale set --hostname=…`) and
+   `接受子网路由` (`--accept-routes`).
+3. Click **连接**: the Host runs `tailscale up --auth-key=file:<tmp path>` (the
+   key is handed over in a short-lived file, not in argv), then applies hostname
+   and accept-routes with `tailscale set`, and answers the new state.
+
+The panel shows the backend state (`Running` / `Stopped` / `NeedsLogin` …), the
+tailnet DNS name, the Tailscale IPv4/IPv6 address and the tailnet name.
+**断开** runs `tailscale down`, **退出登录** runs `tailscale logout`,
+**清除已保存配置** deletes the record, and **刷新** re-reads the state.
+
+The Host route is `POST /api/dsh-llm-model-tuning/tailscale`:
+
+```json
+{ "action": "status", "authKey": "tskey-auth-…", "hostname": "gw-host", "acceptRoutes": true }
+```
+
+`action` is one of `status` (the default), `save`, `connect`, `disconnect`,
+`logout`, `forget`. Every answer is the same state object:
+
+```json
+{
+  "ok": true, "installed": true, "backendState": "Running",
+  "tailscaleIpv4": "100.77.217.65", "tailscaleIpv6": "fd7a:…", "dnsName": "darkflame.tail86c561.ts.net",
+  "hostName": "DarkFlame", "tailnetName": "xurunxin@gmail.com", "magicDnsSuffix": "tail86c561.ts.net",
+  "authUrl": "", "health": [], "version": "1.104.7", "commandError": "",
+  "config": { "hasAuthKey": true, "hostname": "gw-host", "acceptRoutes": true }
+}
+```
+
+A failed action answers `{ "ok": false, "message": "…" }` with 400 (bad request
+or missing auth key) or 502 (CLI failure). `installed: false` means the
+`tailscale` command was not found; set `DSH_TAILSCALE_BIN` to point at the CLI
+if it lives outside the usual install path. The CLI is looked up at the
+platform's normal location (`C:\Program Files\Tailscale\tailscale.exe` on
+Windows, `/Applications/Tailscale.app/…` on macOS, `tailscale` on PATH).
+
 ## How it is put together
 
 **Client card.** It renders the same visual language as the shipped Models page: a collapsed header (`模型调优` / `展开配置`), then the provider-level `默认输入类型` fallback, the `从网关导入` group, the `模型（N）` list whose entries expand through `模型选项` into `输入类型` checkboxes and a `推理能力` select (inherit / off / custom level rows with `添加档位` / `删除档位`), an add-model row, and `保存` / `放弃修改` actions. The import opens the selection dialog described above: it sizes itself to the candidate names, shows the `补全` badges/models.dev hint when the Host completed settings, and reports the completion count after confirming.
 
 It registers on the `settings.models.provider-card` seat under the `llm-pi-ai` namespace, keyed by the provider row's own settings namespace. Because every configurable pi-ai route declares `settingsNs: 'llm-pi-ai'`, a single registration under that key receives every custom-provider card — saved rows and the add-provider draft alike — without the Models section knowing anything about this plugin. The card follows the namespace through `configForms.whileServed`, so a deployment without that adapter shows no trace of it, and it reads/writes the namespace through a `configForms` form (`getSnapshot`/`subscribe`/`mutate`).
 
-**Host half.** The entry is no longer empty: it injects `settings`, `credentials`, and `connection` and registers one exact Connection Fetch route. The page only calls this route; the API key never reaches the browser. The route also performs the optional models.dev completion (a plain public catalog fetch with its own deadline and cache — no credential involved), so the browser never talks to models.dev and the returned entries are already complete. The pure matching/completion rules live in `lib/modelsdev.js` (also exported as `dsh-llm-model-tuning/modelsdev`), and the Host re-exports `fetchModelsDevCatalog()` / `resetModelsDevCache()` for live checks and tests.
+**Host half.** It injects `settings`, `credentials`, and `connection` and registers two exact Connection Fetch routes. The page only calls these routes; the API key never reaches the browser. The first is the model-import route described below; the second is `/api/dsh-llm-model-tuning/tailscale`, backed by `lib/tailscale.js`: it runs the local `tailscale` CLI (`status --json`, `up`, `set`, `down`, `logout`) through `node:child_process` and keeps the auth key in the credentials service. The route also performs the optional models.dev completion (a plain public catalog fetch with its own deadline and cache — no credential involved), so the browser never talks to models.dev and the returned entries are already complete. The pure matching/completion rules live in `lib/modelsdev.js` (also exported as `dsh-llm-model-tuning/modelsdev`), and the Host re-exports `fetchModelsDevCatalog()` / `resetModelsDevCache()` for live checks and tests.
 
 ```
 POST /api/dsh-llm-model-tuning/models
@@ -304,6 +352,10 @@ per-pair acknowledgement.
   to `https://models.dev/api.json`. Without it the import still works — only the
   completion is skipped and reported as unavailable; a fetched catalog is cached
   for six hours.
+- The Tailscale panel needs the `tailscale` CLI installed and its service
+  running on this machine (the usual path is found automatically; set
+  `DSH_TAILSCALE_BIN` to override). The Host process must be able to run it.
+  Connecting needs a Tailscale auth key or an existing `tailscale login`.
 
 ## What the card does with your document
 
@@ -319,14 +371,15 @@ per-pair acknowledgement.
 npm test
 ```
 
-Eight suites, all offline, no dependencies to install:
+Nine suites, all offline, no dependencies to install:
 
 | Suite | What it proves |
 | --- | --- |
-| `test/harness.mjs` | The card's own behaviour, driven through its real controls against a faithful settings-op simulator. Includes the selection dialog (default-all-checked, `新增`/`覆盖` badges, search, 全选/取消全选, cancel/Escape), selected-only importing, managed-field overwrite *and* clearing, idempotent re-import, `modelOverrides` skip behaviour, the failure/no-write paths, a rejection-never-reported-as-success case, the models.dev completion display, and the adaptive dialog width (380 px floor → growth → 920 px cap, search never resizing, no truncation). |
+| `test/harness.mjs` | The card's own behaviour, driven through its real controls against a faithful settings-op simulator. Includes the selection dialog (default-all-checked, `新增`/`覆盖` badges, search, 全选/取消全选, cancel/Escape), selected-only importing, managed-field overwrite *and* clearing, idempotent re-import, `modelOverrides` skip behaviour, the failure/no-write paths, a rejection-never-reported-as-success case, the models.dev completion display, and the adaptive dialog width (380 px floor → growth → 920 px cap, search never resizing, no truncation). Also the Tailscale panel: its footer registration, status rendering, auth-key connect request, and failure display. |
 | `test/modelsdev.mjs` | The pure models.dev module: catalog index, smart matching of decorated ids (`xxx/gpt-6.1-sol`, `cn:deepseek-flash`, `cn:kimi-k3-1` local-suffix aliases, dotted versions, canonical ids, display names, ambiguity/authoritative-vendor resolution, false-positive guards), fill-only-missing enrichment, modality filtering, reasoning mappings (`none`→`off:null`, toggle, toggle-only, `reasoning:false`, unsupported values), malformed catalogs, and the summary shape. |
 | `test/magpie.mjs` | The mapping module against the saved live 28-model Magpie listing, plus WorkBuddy-shaped entries: capacities, modalities (`modalities.input`/`attachments`/`supports_images`), reasoning levels (`supported_reasoning_levels`/`reasoning_levels`/`reasoning_supported_efforts`), `only_reasoning`/`supports_reasoning` handling, `ultra`/`pdf` skips, both envelopes, malformed input. |
-| `test/host-harness.mjs` | The Host route handler with a stubbed `ctx` and stubbed `fetch`: success shape, 400 unknown provider, 502 upstream failure, authorization header, route path/methods/body mode, URL-routed catalog stubs for sparse listings, WorkBuddy-shaped listings mapped and completed end-to-end, models.dev failure/timeout tolerance, `enrich:false`, catalog-cache reuse, and injected-catalog discovery. |
+| `test/tailscale.mjs` | The Tailscale Host module with an injected command runner: `status --json` parsing and failure shapes, the credentials-record settings (no key in the summary), the exact argv of `up` (key via a `file:` arg), `set --hostname`, `set --accept-routes`, `down` and `logout`, and the 400 refusal when a login-required machine has no key. |
+| `test/host-harness.mjs` | Both Host route handlers with a stubbed `ctx` and stubbed `fetch`: success shape, 400 unknown provider, 502 upstream failure, authorization header, route path/methods/body mode, URL-routed catalog stubs for sparse listings, WorkBuddy-shaped listings mapped and completed end-to-end, models.dev failure/timeout tolerance, `enrich:false`, catalog-cache reuse, injected-catalog discovery, and the Tailscale route's status/save/forget/connect/unknown-action answers. |
 | `test/integration.mjs` | The **exact section the card wrote** is accepted by the **real** `llm-pi-ai` `Config` schema — including a section written after an import confirmed through the selection dialog, an idempotent second import, a managed-field overwrite that clears a no-longer-disclosed value, and an imported `modelOverrides` update. |
 | `test/conformance.mjs` | Document shapes, and the refusals the card reproduces, checked against that same real schema. |
 | `test/bundle-contract.mjs` | The bundle satisfies the loader's registration protocol and requires nothing outside the module baseline. |
@@ -356,3 +409,4 @@ The last assertions in `conformance.mjs` are informative on purpose: the real sc
 - **Decorated-id compatibility is heuristic.** A `cn:`/`xxx/` provider or category prefix is peeled, so `cn:kimi-k3` matches `kimi-k3`; a *trailing* local disambiguation marker (`-1`, `-b`, `-ctrl`, `-exp`) is peeled only as a last resort and only when the base model has a catalog record, so it can never override a normal match. Longer vendor suffixes (`-lkeap`, `-volc`, `-taiji`) are not guessed; the gateway's display name can sometimes resolve those instead, and otherwise the entry is left untouched. On the mapping side, `attachments`/`supports_images` are read as modality disclosures and `reasoning_supported_efforts` as effort levels; `reasoning_default_effort` is not expanded into a level list, and `supports_attachments` alone is not read as an image claim.
 - The dialog grows to fit the model names but caps at 920 px (and at the viewport); an extraordinarily long id wraps onto additional lines instead of stretching the dialog further.
 - The API key stays on the Host: it is resolved from `apiKeyEnv` through the credentials service, used for one request header, and never returned, logged, or shown in an error message.
+- **Tailscale is machine-wide.** The panel drives the local `tailscale` CLI and its current login: `tailscale up` / `set` / `down` / `logout` change this machine's connection for every application. It does not create a tailnet or an auth key (make those in the Tailscale admin console) and does not manage ACLs or other nodes. A failed `tailscale up` (expired key, ACL, …) is reported with the CLI's own text (key redacted). The auth key and options are kept in the `llm-model-tuning/tailscale` credentials record, not in settings.
