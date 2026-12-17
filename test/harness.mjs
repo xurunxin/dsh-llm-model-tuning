@@ -1255,6 +1255,40 @@ check("the Tailscale panel shows a failed Host answer instead of throwing", asyn
   }
 })
 
+check("the Tailscale panel offers one-click install and a confirmed uninstall", async () => {
+  const handle = boot()
+  const footer = handle.registrations.get("settings.models.footer")
+  const emptyConfig = { hasAuthKey: false, hostname: "", acceptRoutes: true }
+  const answers = {
+    status: { ok: true, installed: false, backendState: "", tailscaleIpv4: "", dnsName: "", tailnetName: "", authUrl: "", health: [], commandError: "", config: emptyConfig, installer: { supported: true, method: "winget" } },
+    install: { ok: true, installed: true, backendState: "Running", tailscaleIpv4: "100.1.1.1", dnsName: "host.tailnet.ts.net", tailnetName: "", authUrl: "", health: [], commandError: "", config: emptyConfig, installer: { supported: true, method: "winget" } },
+    uninstall: { ok: true, installed: false, backendState: "", tailscaleIpv4: "", dnsName: "", tailnetName: "", authUrl: "", health: [], commandError: "", config: emptyConfig, installer: { supported: true, method: "winget" } },
+  }
+  const stub = stubFetch(({ init }) => jsonResponse(answers[JSON.parse(init.body).action]))
+  try {
+    const drawPanel = () => handle.fake.render(() => handle.fake.React.createElement(footer.component, {}))
+    drawPanel()
+    await settle(() => textOf(drawPanel()).includes("一键安装 Tailscale"))
+    let tree = drawPanel()
+    assert(textOf(tree).includes("未检测到 Tailscale CLI"), "a missing CLI is shown")
+
+    click(button(tree, "一键安装 Tailscale"))
+    await settle(() => textOf(drawPanel()).includes("已连接"))
+    tree = drawPanel()
+    assert(textOf(tree).includes("已连接"), "the installed state is rendered")
+    assert(button(tree, "卸载 Tailscale") !== undefined, "an installed panel offers uninstall")
+
+    click(button(tree, "卸载 Tailscale"))
+    tree = drawPanel()
+    assert(textOf(tree).includes("确认卸载？"), "the first click asks for confirmation")
+    click(button(tree, "确认卸载？"))
+    await settle(() => textOf(drawPanel()).includes("未检测到 Tailscale CLI"))
+    assertEqual(JSON.parse(stub.calls.at(-1).init.body).action, "uninstall", "the confirmed click uninstalls")
+  } finally {
+    stub.restore()
+  }
+})
+
 check("renders a route served by its own provider row (DSH 0.3.0+)", () => {
   const handle = boot({ rowBacked: true })
   const tree = opened(handle)

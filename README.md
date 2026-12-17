@@ -160,6 +160,24 @@ tailnet DNS name, the Tailscale IPv4/IPv6 address and the tailnet name.
 **断开** runs `tailscale down`, **退出登录** runs `tailscale logout`,
 **清除已保存配置** deletes the record, and **刷新** re-reads the state.
 
+### 一键安装 / 卸载 — one-click install and uninstall
+
+When the `tailscale` CLI is not found (`installed: false`) the panel shows
+**一键安装 Tailscale** instead of asking you to download an installer by hand;
+when it is installed, **卸载 Tailscale** asks once for confirmation and then
+removes it. The Host uses the platform's own package channel:
+
+| Platform | Install | Uninstall |
+| --- | --- | --- |
+| Windows | `winget install --id Tailscale.Tailscale --exact --silent`; without winget, the official MSI (`tailscale-setup-latest-<arch>.msi`) is downloaded and started through `Start-Process -Verb RunAs` (a UAC prompt) | `winget uninstall …`; otherwise the MSI product code from the uninstall registry and an elevated `msiexec /x` |
+| macOS | `brew install --cask tailscale` (Homebrew at its standard prefix) | `brew uninstall --cask tailscale` |
+| Linux | `curl -fsSL https://tailscale.com/install.sh \| sh` | the distribution's package manager (`apt-get` / `dnf` / `yum` / `apk`) |
+
+The state object carries `installer: { supported, method }` so the panel labels
+the button honestly (on macOS without Homebrew `supported` is false and the
+panel says to install it manually). Every installer run has a 15-minute
+deadline; a failing command's stderr comes back as the 400/502 message.
+
 The Host route is `POST /api/dsh-llm-model-tuning/tailscale`:
 
 ```json
@@ -167,7 +185,7 @@ The Host route is `POST /api/dsh-llm-model-tuning/tailscale`:
 ```
 
 `action` is one of `status` (the default), `save`, `connect`, `disconnect`,
-`logout`, `forget`. Every answer is the same state object:
+`logout`, `forget`, `install`, `uninstall`. Every answer is the same state object:
 
 ```json
 {
@@ -175,7 +193,8 @@ The Host route is `POST /api/dsh-llm-model-tuning/tailscale`:
   "tailscaleIpv4": "100.77.217.65", "tailscaleIpv6": "fd7a:…", "dnsName": "darkflame.tail86c561.ts.net",
   "hostName": "DarkFlame", "tailnetName": "xurunxin@gmail.com", "magicDnsSuffix": "tail86c561.ts.net",
   "authUrl": "", "health": [], "version": "1.104.7", "commandError": "",
-  "config": { "hasAuthKey": true, "hostname": "gw-host", "acceptRoutes": true }
+  "config": { "hasAuthKey": true, "hostname": "gw-host", "acceptRoutes": true },
+  "installer": { "supported": true, "method": "winget" }
 }
 ```
 
@@ -354,8 +373,10 @@ per-pair acknowledgement.
   for six hours.
 - The Tailscale panel needs the `tailscale` CLI installed and its service
   running on this machine (the usual path is found automatically; set
-  `DSH_TAILSCALE_BIN` to override). The Host process must be able to run it.
-  Connecting needs a Tailscale auth key or an existing `tailscale login`.
+  `DSH_TAILSCALE_BIN` to override). When the CLI is missing the panel offers
+  一键安装 Tailscale (winget / official MSI / Homebrew / install.sh, see above).
+  The Host process must be able to run it. Connecting needs a Tailscale auth
+  key or an existing `tailscale login`.
 
 ## What the card does with your document
 
@@ -371,7 +392,7 @@ per-pair acknowledgement.
 npm test
 ```
 
-Nine suites, all offline, no dependencies to install:
+Ten suites, all offline, no dependencies to install:
 
 | Suite | What it proves |
 | --- | --- |
@@ -379,7 +400,8 @@ Nine suites, all offline, no dependencies to install:
 | `test/modelsdev.mjs` | The pure models.dev module: catalog index, smart matching of decorated ids (`xxx/gpt-6.1-sol`, `cn:deepseek-flash`, `cn:kimi-k3-1` local-suffix aliases, dotted versions, canonical ids, display names, ambiguity/authoritative-vendor resolution, false-positive guards), fill-only-missing enrichment, modality filtering, reasoning mappings (`none`→`off:null`, toggle, toggle-only, `reasoning:false`, unsupported values), malformed catalogs, and the summary shape. |
 | `test/magpie.mjs` | The mapping module against the saved live 28-model Magpie listing, plus WorkBuddy-shaped entries: capacities, modalities (`modalities.input`/`attachments`/`supports_images`), reasoning levels (`supported_reasoning_levels`/`reasoning_levels`/`reasoning_supported_efforts`), `only_reasoning`/`supports_reasoning` handling, `ultra`/`pdf` skips, both envelopes, malformed input. |
 | `test/tailscale.mjs` | The Tailscale Host module with an injected command runner: `status --json` parsing and failure shapes, the credentials-record settings (no key in the summary), the exact argv of `up` (key via a `file:` arg), `set --hostname`, `set --accept-routes`, `down` and `logout`, and the 400 refusal when a login-required machine has no key. |
-| `test/host-harness.mjs` | Both Host route handlers with a stubbed `ctx` and stubbed `fetch`: success shape, 400 unknown provider, 502 upstream failure, authorization header, route path/methods/body mode, URL-routed catalog stubs for sparse listings, WorkBuddy-shaped listings mapped and completed end-to-end, models.dev failure/timeout tolerance, `enrich:false`, catalog-cache reuse, injected-catalog discovery, and the Tailscale route's status/save/forget/connect/unknown-action answers. |
+| `test/tailscale-install.mjs` | The one-click install/uninstall module with an injected runner and fetch: the platform dispatch and exact command for each branch (winget, the elevated MSI fallback, Homebrew cask, Linux install script / package managers), the winget and download failure messages, and the 400 unsupported-platform path. |
+| `test/host-harness.mjs` | Both Host route handlers with a stubbed `ctx` and stubbed `fetch`: success shape, 400 unknown provider, 502 upstream failure, authorization header, route path/methods/body mode, URL-routed catalog stubs for sparse listings, WorkBuddy-shaped listings mapped and completed end-to-end, models.dev failure/timeout tolerance, `enrich:false`, catalog-cache reuse, injected-catalog discovery, and the Tailscale route's status/save/forget/connect/install/uninstall/unknown-action answers. |
 | `test/integration.mjs` | The **exact section the card wrote** is accepted by the **real** `llm-pi-ai` `Config` schema — including a section written after an import confirmed through the selection dialog, an idempotent second import, a managed-field overwrite that clears a no-longer-disclosed value, and an imported `modelOverrides` update. |
 | `test/conformance.mjs` | Document shapes, and the refusals the card reproduces, checked against that same real schema. |
 | `test/bundle-contract.mjs` | The bundle satisfies the loader's registration protocol and requires nothing outside the module baseline. |
@@ -410,3 +432,4 @@ The last assertions in `conformance.mjs` are informative on purpose: the real sc
 - The dialog grows to fit the model names but caps at 920 px (and at the viewport); an extraordinarily long id wraps onto additional lines instead of stretching the dialog further.
 - The API key stays on the Host: it is resolved from `apiKeyEnv` through the credentials service, used for one request header, and never returned, logged, or shown in an error message.
 - **Tailscale is machine-wide.** The panel drives the local `tailscale` CLI and its current login: `tailscale up` / `set` / `down` / `logout` change this machine's connection for every application. It does not create a tailnet or an auth key (make those in the Tailscale admin console) and does not manage ACLs or other nodes. A failed `tailscale up` (expired key, ACL, …) is reported with the CLI's own text (key redacted). The auth key and options are kept in the `llm-model-tuning/tailscale` credentials record, not in settings.
+- **One-click install/uninstall needs the machine's cooperation.** The install or uninstall runs an OS-level installer: Windows shows a UAC prompt (the elevation path is verified by construction, not by a live run), the Windows MSI fallback downloads ~170 MB, macOS needs Homebrew, and Linux runs the official install script through `sh` (installing usually needs root). Commands run with a 15-minute deadline, and a failure returns the command's bounded stderr. The buttons never install anything without a click on the panel.

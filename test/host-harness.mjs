@@ -26,7 +26,8 @@ import {
   name,
   resetModelsDevCache,
 } from "../lib/index.js"
-import { TAILSCALE_RECORD_KEY, setTailscaleRunner } from "../lib/tailscale.js"
+import { TAILSCALE_RECORD_KEY, TailscaleError, setTailscaleRunner } from "../lib/tailscale.js"
+import { setTailscaleInstaller } from "../lib/tailscale-install.js"
 
 const ROUTE = "/api/dsh-llm-model-tuning/models"
 const TAILSCALE_ROUTE = "/api/dsh-llm-model-tuning/tailscale"
@@ -1260,6 +1261,64 @@ check("the Tailscale route answers a missing auth key with 400 and an unknown ac
   assert.equal(unknown.payload.ok, false)
   const badBody = await postTailscale(harness, "not json")
   assert.equal(badBody.status, 400)
+})
+
+check("the Tailscale status payload advertises the install method", async () => {
+  const harness = mount()
+  setTailscaleRunner(async () => runningStatus())
+  try {
+    const { payload } = await postTailscale(harness, { action: "status" })
+    assert.equal(typeof payload.installer.supported, "boolean")
+    assert.equal(typeof payload.installer.method, "string")
+  } finally {
+    setTailscaleRunner(undefined)
+  }
+})
+
+check("the Tailscale install and uninstall actions call the installer and answer the new state", async () => {
+  const harness = mount()
+  const calls = []
+  setTailscaleInstaller({
+    install: async () => {
+      calls.push("install")
+      return "installed"
+    },
+    uninstall: async () => {
+      calls.push("uninstall")
+      return "uninstalled"
+    },
+  })
+  setTailscaleRunner(async () => runningStatus())
+  try {
+    const installed = await postTailscale(harness, { action: "install" })
+    assert.equal(installed.status, 200)
+    assert.equal(installed.payload.ok, true)
+    assert.equal(installed.payload.installed, true)
+    const uninstalled = await postTailscale(harness, { action: "uninstall" })
+    assert.equal(uninstalled.status, 200)
+    assert.deepEqual(calls, ["install", "uninstall"])
+  } finally {
+    setTailscaleInstaller(undefined)
+    setTailscaleRunner(undefined)
+  }
+})
+
+check("a failing installer answers its TailscaleError message", async () => {
+  const harness = mount()
+  setTailscaleInstaller({
+    install: async () => {
+      throw new TailscaleError("无法下载安装包", 400)
+    },
+    uninstall: async () => "uninstalled",
+  })
+  try {
+    const { status, payload } = await postTailscale(harness, { action: "install" })
+    assert.equal(status, 400)
+    assert.equal(payload.ok, false)
+    assert.equal(payload.message, "无法下载安装包")
+  } finally {
+    setTailscaleInstaller(undefined)
+  }
 })
 
 /* ---------------------------------------------------------------- runner --- */
