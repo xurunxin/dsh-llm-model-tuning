@@ -285,12 +285,13 @@ check("apply registers the exact routes and effect disposal unregisters them", (
     assert.match(route.path, /^\/api\/(?:[A-Za-z0-9_$.-]+\/)+[A-Za-z0-9_$.-]+$/)
   }
   assert.deepEqual(harness.routes.map((route) => route.path).sort(), [ROUTE, TAILSCALE_ROUTE].sort())
-  assert.equal(harness.effects.length, 2)
+  assert.equal(harness.effects.length, 3, "two routes plus the auto-completion listener")
   for (const effect of harness.effects) assert.equal(typeof effect.dispose, "function")
   harness.effects[0].dispose()
   assert.equal(harness.routes.length, 1)
   harness.effects[1].dispose()
   assert.equal(harness.routes.length, 0)
+  harness.effects[2].dispose()
 })
 
 /* ------------------------------------------------------------- happy paths -- */
