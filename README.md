@@ -138,6 +138,14 @@ In the dialog, a completion hint (`已通过 models.dev 自动补全 N 个模型
 
 The dialog no longer fixes its width at 380 px: it estimates the room the longest candidate id and display name need (CJK counted double), clamps the result to 380–920 px, and caps it at the viewport (`calc(100vw - 48px)`). Candidate ids and names wrap instead of being ellipsized — each row also carries a `title` with the full `id · name` — and the width is computed over **all** candidates, so typing in `搜索模型` never makes the dialog jump.
 
+### 兜底补全 — models added from another surface
+
+DSH 0.3.0's Models page has its own **获取可用模型** button (the shipped discovery, not this plugin's), and the model list can also be hand-edited. That path's discovery only carries `contextWindow` / `maxTokens` and its dialog copies only what the provider disclosed, never `input` or `reasoningEfforts`; it does not consult models.dev. A model added there can land incomplete.
+
+The Host therefore watches `settings/document-updated` for the `llm-pi-ai` namespace and, 250 ms after a change, runs one completion pass over the `providers[*].models` lists: an entry missing `contextWindow`, `maxTokens`, a non-empty `input`, or `reasoningEfforts` is matched against models.dev (same matcher and fill rules as the import dialog), its absent fields are filled, and only the affected provider list is written back through `settings.mutate`, fenced by the descriptor revision. A disclosed value always wins; a list where nothing was filled is not written; a model models.dev does not match is left alone. The pass also runs once when the plugin loads, so models saved before the plugin loaded get completed too.
+
+`modelOverrides` entries are never touched. Because the pass fills any absent field on a `models` entry, setting a models.dev-known model's reasoning control back to 继承目录 (which removes `reasoningEfforts`) is completed again on the next settings change.
+
 ## Tailscale 网络 — connect gateways inside a tailnet
 
 A model gateway that lives inside a Tailscale tailnet (a `100.x.y.z` address or
@@ -392,7 +400,7 @@ per-pair acknowledgement.
 npm test
 ```
 
-Ten suites, all offline, no dependencies to install:
+Eleven suites, all offline, no dependencies to install:
 
 | Suite | What it proves |
 | --- | --- |
@@ -401,6 +409,7 @@ Ten suites, all offline, no dependencies to install:
 | `test/magpie.mjs` | The mapping module against the saved live 28-model Magpie listing, plus WorkBuddy-shaped entries: capacities, modalities (`modalities.input`/`attachments`/`supports_images`), reasoning levels (`supported_reasoning_levels`/`reasoning_levels`/`reasoning_supported_efforts`), `only_reasoning`/`supports_reasoning` handling, `ultra`/`pdf` skips, both envelopes, malformed input. |
 | `test/tailscale.mjs` | The Tailscale Host module with an injected command runner: `status --json` parsing and failure shapes, the credentials-record settings (no key in the summary), the exact argv of `up` (key via a `file:` arg), `set --hostname`, `set --accept-routes`, `down` and `logout`, and the 400 refusal when a login-required machine has no key. |
 | `test/tailscale-install.mjs` | The one-click install/uninstall module with an injected runner and fetch: the platform dispatch and exact command for each branch (winget, the elevated MSI fallback, Homebrew cask, Linux install script / package managers), the winget and download failure messages, and the 400 unsupported-platform path. |
+| `test/autocomplete.mjs` | The fallback models.dev completion: a sparse `models` entry is completed and only the affected provider list is written with the descriptor revision; a disclosed value wins; a complete list is not written; an unmatched model is left alone; a stale revision is swallowed; the listener reacts to `settings/document-updated` for the pi-ai namespace. |
 | `test/host-harness.mjs` | Both Host route handlers with a stubbed `ctx` and stubbed `fetch`: success shape, 400 unknown provider, 502 upstream failure, authorization header, route path/methods/body mode, URL-routed catalog stubs for sparse listings, WorkBuddy-shaped listings mapped and completed end-to-end, models.dev failure/timeout tolerance, `enrich:false`, catalog-cache reuse, injected-catalog discovery, and the Tailscale route's status/save/forget/connect/install/uninstall/unknown-action answers. |
 | `test/integration.mjs` | The **exact section the card wrote** is accepted by the **real** `llm-pi-ai` `Config` schema — including a section written after an import confirmed through the selection dialog, an idempotent second import, a managed-field overwrite that clears a no-longer-disclosed value, and an imported `modelOverrides` update. |
 | `test/conformance.mjs` | Document shapes, and the refusals the card reproduces, checked against that same real schema. |
