@@ -23,6 +23,7 @@ import { dirname, join } from "node:path"
 
 const here = dirname(fileURLToPath(import.meta.url))
 const clientPath = join(here, "..", "lib", "client.js")
+const pkg = JSON.parse(readFileSync(join(here, "..", "package.json"), "utf8"))
 
 /* ------------------------------------------------------------------ fixtures */
 
@@ -1011,7 +1012,9 @@ function boot({
     },
     register(options, component) {
       const slotName = options?.name ?? ""
-      registrations.set(slotName, { options, component })
+      const entries = registrations.get(slotName) ?? []
+      entries.push({ options, component })
+      registrations.set(slotName, entries)
       if (slotName === "settings.models.provider-card") renderCard = component
       return () => {}
     },
@@ -1060,6 +1063,14 @@ function boot({
     return fake.render(() => fake.React.createElement(renderCard, ownerProps))
   }
   return { exports, fake, form, draw, provider, namespace, settingsPath, user, cleanups, registrations, registered: renderCard !== undefined }
+}
+
+/** One component registered on a slot, selected by its registration id. */
+function footerComponent(handle, id) {
+  const entries = handle.registrations.get("settings.models.footer") ?? []
+  const found = entries.find((entry) => entry.options?.id === id)
+  if (found === undefined) throw new Error(`harness: no settings.models.footer registration "${id}"`)
+  return found.component
 }
 
 /** Expand the card if it is not already expanded, and return its tree. */
@@ -1187,14 +1198,17 @@ check("registers as a provider-card contribution named after the plugin", () => 
 
 check("registers the Tailscale panel on the settings.models.footer seat", () => {
   const handle = boot()
-  const footer = handle.registrations.get("settings.models.footer")
-  assert(footer !== undefined, "the footer seat has a registration")
-  assertEqual(footer.options.id, "llm-model-tuning-tailscale", "the panel registers its own id")
+  const footers = handle.registrations.get("settings.models.footer")
+  assert(Array.isArray(footers) && footers.length === 2, "the footer seat has both plugin panels")
+  const tailscale = footers.find((entry) => entry.options.id === "llm-model-tuning-tailscale")
+  const update = footers.find((entry) => entry.options.id === "llm-model-tuning-update")
+  assertEqual(tailscale?.options.order, 100, "the Tailscale panel registers its own id and order")
+  assertEqual(update?.options.order, 110, "the update panel follows the Tailscale panel")
 })
 
 check("the Tailscale panel reads the Host status and connects with an auth key", async () => {
   const handle = boot()
-  const footer = handle.registrations.get("settings.models.footer")
+  const component = footerComponent(handle, "llm-model-tuning-tailscale")
   const answers = {
     status: {
       ok: true, installed: true, backendState: "Stopped", tailscaleIpv4: "", dnsName: "", tailnetName: "",
@@ -1211,7 +1225,7 @@ check("the Tailscale panel reads the Host status and connects with an auth key",
     return jsonResponse(answers[body.action] ?? { ok: false, message: `unexpected action ${body.action}` })
   })
   try {
-    const drawPanel = () => handle.fake.render(() => handle.fake.React.createElement(footer.component, {}))
+    const drawPanel = () => handle.fake.render(() => handle.fake.React.createElement(component, {}))
     drawPanel()
     await settle(() => textOf(drawPanel()).includes("已断开"))
     let tree = drawPanel()
@@ -1245,10 +1259,10 @@ check("the Tailscale panel reads the Host status and connects with an auth key",
 
 check("the Tailscale panel shows a failed Host answer instead of throwing", async () => {
   const handle = boot()
-  const footer = handle.registrations.get("settings.models.footer")
+  const component = footerComponent(handle, "llm-model-tuning-tailscale")
   const stub = stubFetch(() => jsonResponse({ ok: false, message: "未找到 tailscale 命令" }, 502))
   try {
-    const drawPanel = () => handle.fake.render(() => handle.fake.React.createElement(footer.component, {}))
+    const drawPanel = () => handle.fake.render(() => handle.fake.React.createElement(component, {}))
     drawPanel()
     await settle(() => textOf(drawPanel()).includes("未找到 tailscale 命令"))
     const tree = drawPanel()
@@ -1260,7 +1274,7 @@ check("the Tailscale panel shows a failed Host answer instead of throwing", asyn
 
 check("the Tailscale panel offers one-click install and a confirmed uninstall", async () => {
   const handle = boot()
-  const footer = handle.registrations.get("settings.models.footer")
+  const component = footerComponent(handle, "llm-model-tuning-tailscale")
   const emptyConfig = { hasAuthKey: false, hostname: "", acceptRoutes: true }
   const answers = {
     status: { ok: true, installed: false, backendState: "", tailscaleIpv4: "", dnsName: "", tailnetName: "", authUrl: "", health: [], commandError: "", config: emptyConfig, installer: { supported: true, method: "winget" } },
@@ -1269,7 +1283,7 @@ check("the Tailscale panel offers one-click install and a confirmed uninstall", 
   }
   const stub = stubFetch(({ init }) => jsonResponse(answers[JSON.parse(init.body).action]))
   try {
-    const drawPanel = () => handle.fake.render(() => handle.fake.React.createElement(footer.component, {}))
+    const drawPanel = () => handle.fake.render(() => handle.fake.React.createElement(component, {}))
     drawPanel()
     await settle(() => textOf(drawPanel()).includes("一键安装 Tailscale"))
     let tree = drawPanel()
@@ -1287,6 +1301,185 @@ check("the Tailscale panel offers one-click install and a confirmed uninstall", 
     click(button(tree, "确认卸载？"))
     await settle(() => textOf(drawPanel()).includes("未检测到 Tailscale CLI"))
     assertEqual(JSON.parse(stub.calls.at(-1).init.body).action, "uninstall", "the confirmed click uninstalls")
+  } finally {
+    stub.restore()
+  }
+})
+
+const UPDATE_LATEST = {
+  version: "9.9.9",
+  tag: "v9.9.9",
+  name: "v9.9.9",
+  url: "https://github.com/xurunxin/dsh-llm-model-tuning/releases/tag/v9.9.9",
+  publishedAt: "2026-12-27T00:00:00Z",
+  notes: "## Changes\n- Faster updates",
+  asset: {
+    name: "dsh-llm-model-tuning-9.9.9.tgz",
+    url: "https://github.com/xurunxin/dsh-llm-model-tuning/releases/download/v9.9.9/dsh-llm-model-tuning-9.9.9.tgz",
+    size: 123456,
+  },
+  checksumAsset: {
+    name: "SHA256SUMS.txt",
+    url: "https://github.com/xurunxin/dsh-llm-model-tuning/releases/download/v9.9.9/SHA256SUMS.txt",
+    size: 128,
+  },
+}
+
+check("the update panel checks GitHub, shows release notes, and installs an update", async () => {
+  const handle = boot()
+  const component = footerComponent(handle, "llm-model-tuning-update")
+  const check = {
+    ok: true,
+    currentVersion: pkg.version,
+    updateAvailable: true,
+    latest: UPDATE_LATEST,
+    canInstall: true,
+    canReinstall: false,
+  }
+  const installed = {
+    ok: true,
+    application: "applied",
+    fromVersion: pkg.version,
+    toVersion: "9.9.9",
+    version: "9.9.9",
+    message: "已更新到 v9.9.9。",
+  }
+  const stub = stubFetch(({ init }) => {
+    const body = JSON.parse(init.body)
+    if (body.action === "check") return jsonResponse(check)
+    if (body.action === "install") return jsonResponse(installed)
+    return jsonResponse({ ok: false, message: "unexpected action" }, 400)
+  })
+  try {
+    const drawPanel = () => handle.fake.render(() => handle.fake.React.createElement(component, {}))
+    drawPanel()
+    await settle(() => textOf(drawPanel()).includes("发现新版本 v9.9.9"))
+    let tree = drawPanel()
+    assertEqual(stub.calls[0].url, "api/dsh-llm-model-tuning/update", "the panel posts to the update route")
+    assertEqual(JSON.parse(stub.calls[0].init.body).action, "check", "mount checks GitHub for a release")
+    assert(textOf(tree).includes("插件更新"), "the panel has its own title")
+    assert(textOf(tree).includes(`当前版本 v${pkg.version}`), "the loaded package version is shown")
+    assert(textOf(tree).includes("## Changes"), "the release notes are shown while an update is available")
+    assert(button(tree, "更新到 v9.9.9") !== undefined, "an available update offers its primary action")
+
+    click(button(tree, "更新到 v9.9.9"))
+    await settle(() => textOf(drawPanel()).includes("已更新到 v9.9.9。"))
+    tree = drawPanel()
+    assertEqual(JSON.parse(stub.calls[1].init.body).action, "install", "the action asks the Host to install")
+    assert(textOf(tree).includes("已是最新版本（最新 Release：v9.9.9）"), "the panel adopts the installed version")
+    assert(maybeButton(tree, "更新到 v9.9.9") === undefined, "the update action disappears after success")
+  } finally {
+    stub.restore()
+  }
+})
+
+check("the update panel refreshes, offers release reinstall, and shows the Host notice", async () => {
+  const handle = boot()
+  const component = footerComponent(handle, "llm-model-tuning-update")
+  const upToDate = {
+    ok: true,
+    currentVersion: pkg.version,
+    updateAvailable: false,
+    latest: { ...UPDATE_LATEST, version: pkg.version, tag: `v${pkg.version}` },
+    canInstall: true,
+    canReinstall: true,
+  }
+  const stub = stubFetch(({ init }) => {
+    const body = JSON.parse(init.body)
+    if (body.action === "check") return jsonResponse(upToDate)
+    if (body.action === "install") {
+      assertEqual(body.force, true, "reinstall explicitly forces the same version")
+      return jsonResponse({ ok: true, application: "applied", version: pkg.version, message: `当前已从 GitHub Release 安装 v${pkg.version}。` })
+    }
+    return jsonResponse({ ok: false, message: "unexpected action" }, 400)
+  })
+  try {
+    const drawPanel = () => handle.fake.render(() => handle.fake.React.createElement(component, {}))
+    drawPanel()
+    await settle(() => textOf(drawPanel()).includes("已是最新版本"))
+    await settle(() => drawPanel().props?.["aria-busy"] === "false")
+    let tree = drawPanel()
+    assert(textOf(tree).includes(`最新 Release：v${pkg.version}`), "the latest release version is named")
+    assert(button(tree, "从 GitHub Release 重新安装") !== undefined, "a same-version release reinstall is available")
+
+    click(button(tree, "检查更新"))
+    await settle(() => stub.calls.length >= 2)
+    await settle(() => drawPanel().props?.["aria-busy"] === "false")
+    assertEqual(JSON.parse(stub.calls[1].init.body).refresh, true, "the manual check bypasses the Host cache")
+
+    tree = drawPanel()
+    click(button(tree, "从 GitHub Release 重新安装"))
+    await settle(() => textOf(drawPanel()).includes("当前已从 GitHub Release 安装"))
+    assert(textOf(drawPanel()).includes("当前已从 GitHub Release 安装"), "the Host's reinstall notice is shown")
+    assertEqual(JSON.parse(stub.calls[2].init.body).force, true, "reinstall sends force")
+  } finally {
+    stub.restore()
+  }
+})
+
+check("the update panel shows check and install failures and can retry", async () => {
+  const handle = boot()
+  const component = footerComponent(handle, "llm-model-tuning-update")
+  let checks = 0
+  const stub = stubFetch(({ init }) => {
+    const body = JSON.parse(init.body)
+    if (body.action === "check") {
+      checks += 1
+      if (checks === 1) return jsonResponse({ ok: false, message: "GitHub API 请求受限（HTTP 403），请稍后重试" }, 502)
+      return jsonResponse({
+        ok: true,
+        currentVersion: pkg.version,
+        updateAvailable: true,
+        latest: UPDATE_LATEST,
+        canInstall: true,
+        canReinstall: false,
+      })
+    }
+    return jsonResponse({ ok: false, message: "更新包 SHA-256 校验失败，已拒绝安装。", code: "CHECKSUM_MISMATCH" }, 502)
+  })
+  try {
+    const drawPanel = () => handle.fake.render(() => handle.fake.React.createElement(component, {}))
+    drawPanel()
+    await settle(() => textOf(drawPanel()).includes("无法检查更新"))
+    let tree = drawPanel()
+    assert(textOf(tree).includes("无法检查更新：GitHub API 请求受限（HTTP 403），请稍后重试"), "the check failure is visible")
+    assert(button(tree, "检查更新") !== undefined, "a failed check can be retried")
+
+    click(button(tree, "检查更新"))
+    await settle(() => textOf(drawPanel()).includes("更新到 v9.9.9"))
+    tree = drawPanel()
+    click(button(tree, "更新到 v9.9.9"))
+    await settle(() => textOf(drawPanel()).includes("SHA-256 校验失败"))
+    tree = drawPanel()
+    assert(textOf(tree).includes("更新包 SHA-256 校验失败，已拒绝安装。"), "an install failure is shown as a notice")
+    assert(maybeButton(tree, "更新到 v9.9.9") !== undefined, "a refused update remains retryable")
+  } finally {
+    stub.restore()
+  }
+})
+
+check("the update panel disables install when the Host has no plugin manager", async () => {
+  const handle = boot()
+  const component = footerComponent(handle, "llm-model-tuning-update")
+  const stub = stubFetch(() =>
+    jsonResponse({
+      ok: true,
+      currentVersion: pkg.version,
+      updateAvailable: true,
+      latest: UPDATE_LATEST,
+      canInstall: false,
+      canReinstall: false,
+      installUnavailableReason: "当前宿主未提供可用的插件管理器，无法自动安装更新。",
+    }),
+  )
+  try {
+    const drawPanel = () => handle.fake.render(() => handle.fake.React.createElement(component, {}))
+    drawPanel()
+    await settle(() => textOf(drawPanel()).includes("未提供可用的插件管理器"))
+    const tree = drawPanel()
+    assert(textOf(tree).includes("当前宿主未提供可用的插件管理器，无法自动安装更新。"), "the reason is shown")
+    assert(maybeButton(tree, "更新到 v9.9.9") === undefined, "no install button is offered")
+    assert(button(tree, "检查更新") !== undefined, "checking remains available")
   } finally {
     stub.restore()
   }

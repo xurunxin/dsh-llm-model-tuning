@@ -13,9 +13,16 @@
  * Run: node test/host-harness.mjs
  */
 import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
 import { readFileSync } from "node:fs"
+import { mkdtemp, readFile, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import {
   MODELS_DEV_URL,
+  PLUGIN_VERSION,
+  UPDATE_LATEST_RELEASE_URL,
+  UPDATE_REPOSITORY,
   apply,
   buildModelsDevIndex,
   discoverGatewayModels,
@@ -25,12 +32,14 @@ import {
   matchModelsDevModel,
   name,
   resetModelsDevCache,
+  resetUpdateCache,
 } from "../lib/index.js"
 import { TAILSCALE_RECORD_KEY, TailscaleError, setTailscaleRunner } from "../lib/tailscale.js"
 import { setTailscaleInstaller } from "../lib/tailscale-install.js"
 
 const ROUTE = "/api/dsh-llm-model-tuning/models"
 const TAILSCALE_ROUTE = "/api/dsh-llm-model-tuning/tailscale"
+const UPDATE_ROUTE = "/api/dsh-llm-model-tuning/update"
 const TEST_KEY = "magpie-live-test-key-123456"
 const GATEWAY_URL = "http://gateway.test/v1/models"
 const fixture = JSON.parse(readFileSync(new URL("./fixtures/magpie-models.json", import.meta.url), "utf8"))
@@ -65,6 +74,11 @@ function makeCtx(options = {}) {
   const describeCalls = []
   const records = options.records ?? new Map()
   const ctx = {
+    get(service) {
+      if (service === "pluginManager") return options.pluginManager
+      if (service === "hmr") return options.hmr
+      return undefined
+    },
     effect(execute, label) {
       const disposer = execute()
       effects.push({ label, dispose: disposer })
@@ -129,6 +143,8 @@ function mount(profile = DEMO_PROFILE, options = {}) {
     descriptors: options.descriptors ?? [descriptor],
     credential: options.credential ?? (() => ({ value: TEST_KEY, source: "file" })),
     records: options.records,
+    pluginManager: options.pluginManager,
+    hmr: options.hmr,
   })
   if (options.describeError !== undefined) {
     harness.ctx.settings.describe = async () => {
@@ -136,7 +152,7 @@ function mount(profile = DEMO_PROFILE, options = {}) {
     }
   }
   apply(harness.ctx)
-  assert.equal(harness.routes.length, 2, "apply() must register both routes")
+  assert.equal(harness.routes.length, 3, "apply() must register all three routes")
   return harness
 }
 
@@ -144,6 +160,21 @@ function mount(profile = DEMO_PROFILE, options = {}) {
 async function post(harness, body) {
   const response = await harness.routes[0].fetch(
     new Request(`http://dsh.test${ROUTE}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: typeof body === "string" ? body : JSON.stringify(body),
+    }),
+  )
+  const text = await response.text()
+  return { status: response.status, text, payload: JSON.parse(text) }
+}
+
+/** POST a JSON body to the update route and decode the answer. */
+async function postUpdate(harness, body) {
+  const route = harness.routes.find((candidate) => candidate.path === UPDATE_ROUTE)
+  assert.ok(route !== undefined, "the update route is registered")
+  const response = await route.fetch(
+    new Request(`http://dsh.test${UPDATE_ROUTE}`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: typeof body === "string" ? body : JSON.stringify(body),
@@ -273,25 +304,30 @@ check("the module exports the host contract surface", () => {
   assert.equal(typeof buildModelsDevIndex, "function")
   assert.equal(typeof enrichModels, "function")
   assert.equal(typeof matchModelsDevModel, "function")
+  assert.equal(typeof resetUpdateCache, "function")
+  assert.equal(typeof PLUGIN_VERSION, "string")
+  assert.equal(UPDATE_REPOSITORY, "xurunxin/dsh-llm-model-tuning")
 })
 
 check("apply registers the exact routes and effect disposal unregisters them", () => {
   const harness = mount()
-  assert.equal(harness.routes.length, 2)
+  assert.equal(harness.routes.length, 3)
   for (const route of harness.routes) {
     assert.deepEqual(route.methods, ["POST"])
     assert.equal(route.requestBody, "buffered")
     assert.equal(typeof route.fetch, "function")
     assert.match(route.path, /^\/api\/(?:[A-Za-z0-9_$.-]+\/)+[A-Za-z0-9_$.-]+$/)
   }
-  assert.deepEqual(harness.routes.map((route) => route.path).sort(), [ROUTE, TAILSCALE_ROUTE].sort())
-  assert.equal(harness.effects.length, 3, "two routes plus the auto-completion listener")
+  assert.deepEqual(harness.routes.map((route) => route.path).sort(), [ROUTE, TAILSCALE_ROUTE, UPDATE_ROUTE].sort())
+  assert.equal(harness.effects.length, 4, "three routes plus the auto-completion listener")
   for (const effect of harness.effects) assert.equal(typeof effect.dispose, "function")
   harness.effects[0].dispose()
-  assert.equal(harness.routes.length, 1)
+  assert.equal(harness.routes.length, 2)
   harness.effects[1].dispose()
-  assert.equal(harness.routes.length, 0)
+  assert.equal(harness.routes.length, 1)
   harness.effects[2].dispose()
+  assert.equal(harness.routes.length, 0)
+  harness.effects[3].dispose()
 })
 
 /* ------------------------------------------------------------- happy paths -- */
@@ -1320,6 +1356,322 @@ check("a failing installer answers its TailscaleError message", async () => {
   } finally {
     setTailscaleInstaller(undefined)
   }
+})
+
+/* --------------------------------------------------------------- updates -- */
+
+/** A complete fake GitHub Release plus the routes and bytes its assets serve. */
+function releaseFixture(version = "9.9.9") {
+  const tag = `v${version}`
+  const assetName = `dsh-llm-model-tuning-${version}.tgz`
+  const bytes = Buffer.from(`tarball bytes for ${version}`)
+  const sha256 = createHash("sha256").update(bytes).digest("hex")
+  const assetUrl = `https://github.com/${UPDATE_REPOSITORY}/releases/download/${tag}/${assetName}`
+  const checksumUrl = `https://github.com/${UPDATE_REPOSITORY}/releases/download/${tag}/SHA256SUMS.txt`
+  const api = {
+    tag_name: tag,
+    name: `v${version}`,
+    draft: false,
+    prerelease: false,
+    published_at: "2026-12-27T00:00:00Z",
+    body: "## Changes\n- GitHub Releases self-update",
+    html_url: `https://github.com/${UPDATE_REPOSITORY}/releases/tag/${tag}`,
+    assets: [
+      { name: assetName, size: bytes.byteLength, browser_download_url: assetUrl, digest: `sha256:${sha256}` },
+      { name: "SHA256SUMS.txt", size: 90, browser_download_url: checksumUrl },
+    ],
+  }
+  const checksum = `${sha256}  ${assetName}\n`
+  return { version, tag, assetName, bytes, sha256, assetUrl, checksumUrl, api, checksum }
+}
+
+/** A URL-routed GitHub stub recording every request. */
+function githubFetch(release) {
+  const calls = []
+  const stub = async (url, init) => {
+    calls.push({ url, init })
+    if (url === UPDATE_LATEST_RELEASE_URL) return answer(release.api)
+    if (url === release.checksumUrl) return new Response(release.checksum, { status: 200 })
+    if (url === release.assetUrl) return new Response(release.bytes, { status: 200, headers: { "content-length": String(release.bytes.byteLength) } })
+    throw new Error(`unexpected fetch: ${url}`)
+  }
+  return { stub, calls }
+}
+
+check("the update check route reports a newer GitHub Release and caches the answer", async () => {
+  resetUpdateCache()
+  const release = releaseFixture()
+  const { stub, calls } = githubFetch(release)
+  const pluginManager = {
+    async installBundle() {
+      throw new Error("check must not install")
+    },
+    async listBundles() {
+      return []
+    },
+  }
+  const harness = mount(DEMO_PROFILE, { pluginManager })
+  await withGlobalFetch(stub, async () => {
+    const first = await postUpdate(harness, { action: "check" })
+    assert.equal(first.status, 200)
+    assert.equal(first.payload.ok, true)
+    assert.equal(first.payload.currentVersion, PLUGIN_VERSION)
+    assert.equal(first.payload.updateAvailable, true)
+    assert.equal(first.payload.canInstall, true)
+    assert.equal(first.payload.canReinstall, false)
+    assert.equal(first.payload.latest.version, "9.9.9")
+    assert.equal(first.payload.latest.tag, "v9.9.9")
+    assert.equal(first.payload.latest.url, "https://github.com/xurunxin/dsh-llm-model-tuning/releases/tag/v9.9.9")
+    assert.equal(first.payload.latest.notes, "## Changes\n- GitHub Releases self-update")
+    assert.equal(first.payload.latest.asset.url, release.assetUrl)
+    assert.equal(first.payload.latest.checksumAsset.url, release.checksumUrl)
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].url, UPDATE_LATEST_RELEASE_URL)
+    assert.equal(calls[0].init.headers.accept, "application/vnd.github+json")
+    assert.equal(calls[0].init.headers["user-agent"], "dsh-llm-model-tuning-updater")
+
+    await postUpdate(harness, { action: "check" })
+    assert.equal(calls.length, 1, "a second check inside the TTL reuses the cached release")
+    const refreshed = await postUpdate(harness, { action: "check", refresh: true })
+    assert.equal(refreshed.status, 200)
+    assert.equal(calls.length, 2, "refresh bypasses the cache")
+  })
+  resetUpdateCache()
+})
+
+check("the update check reports an installed link as reinstallable at the same version", async () => {
+  resetUpdateCache()
+  const release = releaseFixture(PLUGIN_VERSION)
+  const { stub } = githubFetch(release)
+  const harness = mount(DEMO_PROFILE, {
+    pluginManager: {
+      async listBundles() {
+        return [{ name: "dsh-llm-model-tuning", source: `link:${process.cwd()}` }]
+      },
+      async installBundle() {},
+    },
+  })
+  await withGlobalFetch(stub, async () => {
+    const { status, payload } = await postUpdate(harness, { action: "check", refresh: true })
+    assert.equal(status, 200)
+    assert.equal(payload.updateAvailable, false)
+    assert.equal(payload.currentVersion, PLUGIN_VERSION)
+    assert.equal(payload.canReinstall, true, "a source link can be replaced by the published release")
+  })
+  resetUpdateCache()
+})
+
+check("the update check advertises when the Host has no plugin manager", async () => {
+  resetUpdateCache()
+  const release = releaseFixture()
+  const { stub } = githubFetch(release)
+  const harness = mount(DEMO_PROFILE)
+  await withGlobalFetch(stub, async () => {
+    const checkResult = await postUpdate(harness, { action: "check" })
+    assert.equal(checkResult.status, 200)
+    assert.equal(checkResult.payload.canInstall, false)
+    assert.match(checkResult.payload.installUnavailableReason, /插件管理器/)
+    const installResult = await postUpdate(harness, { action: "install" })
+    assert.equal(installResult.status, 409)
+    assert.equal(installResult.payload.ok, false)
+    assert.equal(installResult.payload.code, "installer-unavailable")
+  })
+  resetUpdateCache()
+})
+
+check("the update install downloads, verifies, caches and hands the release tarball to pluginManager", async () => {
+  resetUpdateCache()
+  const previousHome = process.env.DSH_HOME
+  const tempHome = await mkdtemp(join(tmpdir(), "dsh-update-host-"))
+  process.env.DSH_HOME = tempHome
+  try {
+    const release = releaseFixture()
+    const { stub, calls } = githubFetch(release)
+    const installs = []
+    const pluginManager = {
+      async installBundle(spec, options) {
+        installs.push({ spec, options })
+        return {
+          changed: true,
+          application: "applied",
+          stage: "enable",
+          target: "dsh-llm-model-tuning",
+          version: release.version,
+          bundle: "dsh-llm-model-tuning",
+          warnings: [],
+        }
+      },
+      async listBundles() {
+        return []
+      },
+    }
+    const harness = mount(DEMO_PROFILE, { pluginManager })
+    await withGlobalFetch(stub, async () => {
+      const { status, payload } = await postUpdate(harness, { action: "install" })
+      assert.equal(status, 200)
+      assert.equal(payload.ok, true)
+      assert.equal(payload.application, "applied")
+      assert.equal(payload.fromVersion, PLUGIN_VERSION)
+      assert.equal(payload.toVersion, release.version)
+      assert.equal(payload.version, release.version)
+      assert.equal(payload.message, "已更新到 v9.9.9。")
+      assert.equal(payload.artifact.sha256, release.sha256)
+      assert.equal(payload.artifact.bytes, release.bytes.byteLength)
+
+      const expectedPath = join(tempHome, "cache", "dsh-llm-model-tuning", "releases", release.assetName)
+      assert.equal(installs.length, 1)
+      assert.equal(installs[0].spec, expectedPath)
+      assert.deepEqual(installs[0].options.expected, { name: "dsh-llm-model-tuning", version: release.version })
+      assert.equal(installs[0].options.enabled, true)
+      assert.deepEqual(await readFile(expectedPath), release.bytes, "the verified tarball is cached for the installed profile")
+      assert.deepEqual(
+        calls.map((call) => call.url),
+        [UPDATE_LATEST_RELEASE_URL, release.checksumUrl, release.assetUrl],
+      )
+
+      const again = await postUpdate(harness, { action: "install" })
+      assert.equal(again.status, 200)
+      assert.equal(installs.length, 2)
+      assert.equal(calls.filter((call) => call.url === release.assetUrl).length, 1, "a verified cached asset is reused")
+    })
+  } finally {
+    resetUpdateCache()
+    if (previousHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previousHome
+    await rm(tempHome, { recursive: true, force: true })
+  }
+})
+
+check("the update install refuses same-version installs without force and never downgrades", async () => {
+  resetUpdateCache()
+  const release = releaseFixture(PLUGIN_VERSION)
+  const { stub, calls } = githubFetch(release)
+  let installs = 0
+  const harness = mount(DEMO_PROFILE, {
+    pluginManager: {
+      async installBundle() {
+        installs += 1
+      },
+      async listBundles() {
+        return []
+      },
+    },
+  })
+  await withGlobalFetch(stub, async () => {
+    const { status, payload } = await postUpdate(harness, { action: "install" })
+    assert.equal(status, 409)
+    assert.equal(payload.code, "already-latest")
+    assert.equal(installs, 0)
+    assert.equal(calls.filter((call) => call.url === release.assetUrl).length, 0, "refusal downloads no tarball")
+  })
+  resetUpdateCache()
+
+  const older = releaseFixture("0.0.1")
+  const olderFetch = githubFetch(older)
+  const harness2 = mount(DEMO_PROFILE, { pluginManager: { async installBundle() { installs += 1 }, async listBundles() { return [] } } })
+  await withGlobalFetch(olderFetch.stub, async () => {
+    const { status, payload } = await postUpdate(harness2, { action: "install", force: true })
+    assert.equal(status, 409)
+    assert.equal(payload.code, "not-newer")
+    assert.equal(installs, 0)
+  })
+  resetUpdateCache()
+})
+
+check("the update install reports a plugin-manager failure and exposes its safe diagnostics", async () => {
+  resetUpdateCache()
+  const previousHome = process.env.DSH_HOME
+  const tempHome = await mkdtemp(join(tmpdir(), "dsh-update-host-fail-"))
+  process.env.DSH_HOME = tempHome
+  try {
+    const release = releaseFixture()
+    const { stub } = githubFetch(release)
+    const harness = mount(DEMO_PROFILE, {
+      pluginManager: {
+        async installBundle() {
+          return {
+            changed: false,
+            application: "failed",
+            stage: "install",
+            target: "dsh-llm-model-tuning",
+            error: { code: "incompatible-version", diagnostic: "requires a newer dsh runtime" },
+          }
+        },
+        async listBundles() {
+          return []
+        },
+      },
+    })
+    await withGlobalFetch(stub, async () => {
+      const { status, payload } = await postUpdate(harness, { action: "install" })
+      assert.equal(status, 502)
+      assert.equal(payload.ok, false)
+      assert.equal(payload.code, "install-failed")
+      assert.equal(payload.errorCode, "incompatible-version")
+      assert.match(payload.message, /requires a newer dsh runtime/)
+    })
+  } finally {
+    resetUpdateCache()
+    if (previousHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previousHome
+    await rm(tempHome, { recursive: true, force: true })
+  }
+})
+
+check("the update install treats already-installed as a successful idempotent answer", async () => {
+  resetUpdateCache()
+  const previousHome = process.env.DSH_HOME
+  const tempHome = await mkdtemp(join(tmpdir(), "dsh-update-host-same-"))
+  process.env.DSH_HOME = tempHome
+  try {
+    const release = releaseFixture()
+    const { stub } = githubFetch(release)
+    const harness = mount(DEMO_PROFILE, {
+      pluginManager: {
+        async installBundle() {
+          return { changed: false, application: "failed", stage: "install", target: "dsh-llm-model-tuning", error: { code: "already-installed" } }
+        },
+        async listBundles() {
+          return []
+        },
+      },
+    })
+    await withGlobalFetch(stub, async () => {
+      const { status, payload } = await postUpdate(harness, { action: "install" })
+      assert.equal(status, 200)
+      assert.equal(payload.ok, true)
+      assert.equal(payload.alreadyInstalled, true)
+      assert.equal(payload.application, "applied")
+      assert.match(payload.message, /当前已从 GitHub Release 安装 v9\.9\.9/)
+    })
+  } finally {
+    resetUpdateCache()
+    if (previousHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previousHome
+    await rm(tempHome, { recursive: true, force: true })
+  }
+})
+
+check("the update route rejects malformed bodies, unknown actions, and surfaces GitHub failures", async () => {
+  resetUpdateCache()
+  const harness = mount(DEMO_PROFILE, { pluginManager: { async installBundle() {}, async listBundles() { return [] } } })
+  const malformed = await postUpdate(harness, "{")
+  assert.equal(malformed.status, 400)
+  const array = await postUpdate(harness, "[]")
+  assert.equal(array.status, 400)
+  const unknown = await postUpdate(harness, { action: "downgrade" })
+  assert.equal(unknown.status, 400)
+  assert.match(unknown.payload.message, /未知的更新操作/)
+
+  const failing = async () => new Response(JSON.stringify({ message: "rate limited" }), { status: 403 })
+  await withGlobalFetch(failing, async () => {
+    const result = await postUpdate(harness, { action: "check", refresh: true })
+    assert.equal(result.status, 502)
+    assert.equal(result.payload.ok, false)
+    assert.equal(result.payload.code, "RATE_LIMITED")
+    assert.equal(result.payload.currentVersion, PLUGIN_VERSION)
+  })
+  resetUpdateCache()
 })
 
 /* ---------------------------------------------------------------- runner --- */

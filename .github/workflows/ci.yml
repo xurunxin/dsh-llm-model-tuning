@@ -37,6 +37,7 @@ jobs:
           node --check lib/client.js
           node --check lib/modelsdev.js
           node --check lib/magpie.js
+          node --check lib/updater.js
           for file in test/*.mjs; do node --check "$file"; done
 
       - name: Test
