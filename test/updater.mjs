@@ -9,7 +9,7 @@ import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
 import { mkdtemp, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { join, resolve } from "node:path"
 import {
   UPDATE_CHECKSUMS_ASSET,
   UPDATE_LATEST_RELEASE_URL,
@@ -223,13 +223,15 @@ await check("checksum manifest parsing accepts sha256sum lines and rejects malfo
 })
 
 await check("cache location honours DSH_HOME and falls back to the user's .dsh", () => {
+  const customHome = resolve("custom-dsh-home")
+  const userHome = resolve("custom-user-home")
   assert.equal(
-    releaseCacheDir({ DSH_HOME: "C:/custom/dsh" }, "C:/Users/example"),
-    join("C:/custom/dsh", "cache", "dsh-llm-model-tuning", "releases"),
+    releaseCacheDir({ DSH_HOME: customHome }, userHome),
+    join(customHome, "cache", "dsh-llm-model-tuning", "releases"),
   )
   assert.equal(
-    releaseCacheDir({}, "C:/Users/example"),
-    join("C:/Users/example", ".dsh", "cache", "dsh-llm-model-tuning", "releases"),
+    releaseCacheDir({}, userHome),
+    join(userHome, ".dsh", "cache", "dsh-llm-model-tuning", "releases"),
   )
   assert.equal(sha256Hex(Buffer.from("abc")), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
 })
