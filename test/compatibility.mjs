@@ -20,7 +20,7 @@
  *
  * Check a freshly pushed runtime without editing this file:
  *
- *   DSH_COMPAT_VERSIONS=0.2.2-rc.1,0.3.0 npm test
+ *   DSH_COMPAT_VERSIONS=0.4.0-rc.1 npm test
  *
  * Run: node test/compatibility.mjs
  */
@@ -33,7 +33,16 @@ const root = join(here, "..")
 const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"))
 
 /** Runtime versions the declaration must admit: floor, installed, next nightly. */
-const KNOWN_VERSIONS = ["0.1.7", "0.2.1-rc.5", "0.2.2-rc.1", "0.2.2-rc.5", "0.3.0-rc.1"]
+const KNOWN_VERSIONS = [
+  "0.1.7",
+  "0.2.1-rc.5",
+  "0.2.2-rc.1",
+  "0.2.2-rc.5",
+  "0.3.0-rc.1",
+  "0.3.0-rc.4",
+  "0.3.0-rc.5",
+  "0.4.0-rc.1",
+]
 const extra = (process.env.DSH_COMPAT_VERSIONS ?? "").split(",").map((value) => value.trim()).filter(Boolean)
 const runtimeVersions = [...new Set([...KNOWN_VERSIONS, ...extra])]
 

@@ -155,6 +155,23 @@ await check("the card's written models section is accepted by the real adapter",
   )
 })
 
+await check("the card's non-empty Off API value is accepted by the real adapter", async () => {
+  const handle = boot()
+  const tree = declareCustomEfforts(handle, 0)
+  const row = modelRows(tree)[0]
+  const off = levelRowEntries(tree, row).find((entry) => entry.level === "off")
+  assert(off !== undefined && off.input !== undefined, "the custom editor renders the Off API value field")
+  off.input.props.onChange({ target: { value: "none" }, currentTarget: { value: "none" }, preventDefault() {} })
+
+  click(button(handle.draw(), "保存"))
+  await settle(() => handle.form.calls.length > 0)
+
+  const written = storedProfile(handle)
+  const failure = judge({ providers: { exampleGateway: written } })
+  assert(failure === undefined, `the adapter refused the card's typed Off value: ${failure}`)
+  assertEqual(written.models[0].reasoningEfforts.off, "none", "the typed Off API value was written verbatim")
+})
+
 await check("a card-edited modelOverrides dict is accepted by the real adapter", async () => {
   const handle = boot({ provider: "catalogroute" })
   const { tree: expanded, row } = expandModel(handle, 0)
