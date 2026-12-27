@@ -217,13 +217,97 @@ if it lives outside the usual install path. The CLI is looked up at the
 platform's normal location (`C:\Program Files\Tailscale\tailscale.exe` on
 Windows, `/Applications/Tailscale.app/…` on macOS, `tailscale` on PATH).
 
+## GitHub Releases 更新 — check and install updates
+
+The **插件更新** panel at the bottom of Settings → Models (the second footer
+contribution, after the Tailscale panel) shows the running package version,
+checks the repository's latest stable GitHub Release, displays its release notes
+and installs the release with one click. The Host owns the whole update path:
+the browser only posts to `POST /api/dsh-llm-model-tuning/update`; it never
+downloads or executes update files.
+
+The [repository](https://github.com/xurunxin/dsh-llm-model-tuning) is the fixed
+update feed — there is no user-supplied URL. A check calls
+`GET https://api.github.com/repos/xurunxin/dsh-llm-model-tuning/releases/latest`
+and accepts only a published, non-prerelease SemVer tag whose release contains
+both:
+
+| Release asset | Purpose |
+| --- | --- |
+| `dsh-llm-model-tuning-<version>.tgz` | the `npm pack` tarball of the plugin |
+| `SHA256SUMS.txt` | `sha256sum`-compatible digests for the tarball |
+
+Tags must be `v<package version>` (for example `v1.10.0`). The panel reports
+`当前版本` plus `发现新版本` or `已是最新版本`; a manual **检查更新** bypasses the
+Host's five-minute successful-check cache. When the latest version equals the
+loaded version and the installed source is not already that cached release,
+**从 GitHub Release 重新安装** is also offered to replace a development link or
+repair a copy from GitHub. Older releases are never installed as a downgrade.
+
+### 更新流程 — check, verify, install
+
+The Host's `lib/updater.js` implements the pure check/verification rules:
+
+1. Compare the release tag against the loaded package's `package.json` version
+   with SemVer precedence (prereleases and build metadata included). Only a
+   semver-strict `vX.Y.Z` tag is accepted.
+2. Require the exact tarball name for that version on `https://github.com` under
+   this repository's `releases/download` path. Drafts, prereleases, missing
+   assets and foreign download hosts are refused.
+3. Download `SHA256SUMS.txt` and the tarball, check the asset's optional GitHub
+   `digest` agrees with the manifest, and verify the bytes' SHA-256. A mismatch
+   refuses installation and leaves no cached tarball. Verified bytes are cached
+   at `$DSH_HOME/cache/dsh-llm-model-tuning/releases/<tarball>` (fallback
+   `~/.dsh/cache/...`; `DSH_HOME` wins when set).
+4. Hand the verified local tarball path to DSH's optional `pluginManager` service
+   through `ctx.get("pluginManager")`:
+
+   ```js
+   await pluginManager.installBundle(artifact.path, {
+     expected: { name: "dsh-llm-model-tuning", version: latest.version },
+     enabled: true,
+   })
+   ```
+
+   The plugin manager updates the profile dependency and `node_modules`, checks
+   the installed package name/version, and applies its normal HMR reload. No
+   manual profile edit or separate package-manager invocation is needed. A
+   target version installed while DSH runs without HMR answers
+   `restart-required` and the panel tells the user to restart DSH.
+
+The route accepts:
+
+```json
+{ "action": "check", "refresh": false }
+{ "action": "install", "force": false }
+```
+
+`action` defaults to `check`; `refresh: true` re-reads GitHub instead of using
+the short cache. `install` always re-checks GitHub, refuses a same-version
+install unless `force: true`, and never downgrades. A successful install answers
+`application: "applied"` or `"restart-required"`, the from/to versions, the
+installed version and the verified artifact's SHA-256 and size. A failure answers
+`{ "ok": false, "code": "…", "message": "…" }`. If the Host has no
+`pluginManager`, check still reports the available release (`canInstall: false`)
+and the panel shows the reason instead of an update button.
+
+**Network and security.** The updater needs outbound HTTPS to `api.github.com`
+and `github.com`. The unauthenticated GitHub API allows 60 requests per hour per
+source IP; the five-minute successful-check cache lowers usage, and HTTP 403/429
+is reported as a retryable GitHub rate-limit error. Installation trusts the
+release publisher's GitHub account and HTTPS transport, plus the published
+SHA-256 manifest; there is no separate signing key. Update checks run only when
+the panel mounts, the user clicks 检查更新, or an install is requested. The
+installed profile points at the cached tarball, so treat that cache directory as
+part of the installation. Removing it needs a manual reinstall from a release.
+
 ## How it is put together
 
 **Client card.** It renders the same visual language as the shipped Models page: a collapsed header (`模型调优` / `展开配置`), then the provider-level `默认输入类型` fallback, the `从网关导入` group, the `模型（N）` list whose entries expand through `模型选项` into `输入类型` checkboxes and a `推理能力` select (inherit / off / custom level rows with `添加档位` / `删除档位`), an add-model row, and `保存` / `放弃修改` actions. The import opens the selection dialog described above: it sizes itself to the candidate names, shows the `补全` badges/models.dev hint when the Host completed settings, and reports the completion count after confirming.
 
 It registers on the `settings.models.provider-card` seat under the `llm-pi-ai` namespace, keyed by the provider row's own settings namespace. Because every configurable pi-ai route declares `settingsNs: 'llm-pi-ai'`, a single registration under that key receives every custom-provider card — saved rows and the add-provider draft alike — without the Models section knowing anything about this plugin. The card follows the namespace through `configForms.whileServed`, so a deployment without that adapter shows no trace of it, and it reads/writes the namespace through a `configForms` form (`getSnapshot`/`subscribe`/`mutate`).
 
-**Host half.** It injects `settings`, `credentials`, and `connection` and registers two exact Connection Fetch routes. The page only calls these routes; the API key never reaches the browser. The first is the model-import route described below; the second is `/api/dsh-llm-model-tuning/tailscale`, backed by `lib/tailscale.js`: it runs the local `tailscale` CLI (`status --json`, `up`, `set`, `down`, `logout`) through `node:child_process` and keeps the auth key in the credentials service. The route also performs the optional models.dev completion (a plain public catalog fetch with its own deadline and cache — no credential involved), so the browser never talks to models.dev and the returned entries are already complete. The pure matching/completion rules live in `lib/modelsdev.js` (also exported as `dsh-llm-model-tuning/modelsdev`), and the Host re-exports `fetchModelsDevCatalog()` / `resetModelsDevCache()` for live checks and tests.
+**Host half.** It injects `settings`, `credentials`, and `connection` and registers three exact Connection Fetch routes. The page only calls these routes; the API key never reaches the browser. The first is the model-import route described below. The second is `/api/dsh-llm-model-tuning/tailscale`, backed by `lib/tailscale.js`: it runs the local `tailscale` CLI (`status --json`, `up`, `set`, `down`, `logout`) through `node:child_process` and keeps the auth key in the credentials service. The third is `/api/dsh-llm-model-tuning/update`, backed by `lib/updater.js` and the optional `pluginManager` service, described under GitHub Releases 更新 above. The import route also performs the optional models.dev completion (a plain public catalog fetch with its own deadline and cache — no credential involved), so the browser never talks to models.dev and the returned entries are already complete. The pure matching/completion rules live in `lib/modelsdev.js` (also exported as `dsh-llm-model-tuning/modelsdev`); the updater rules live in `lib/updater.js` (`dsh-llm-model-tuning/updater`). The Host re-exports `fetchModelsDevCatalog()` / `resetModelsDevCache()` and `checkForUpdate()` / `downloadReleaseAsset()` for live checks and tests.
 
 ```
 POST /api/dsh-llm-model-tuning/models
@@ -261,10 +345,11 @@ The route is registered with `ctx.effect(() => ctx.connection.fetch.register({ p
 
 ## Install
 
-Install the bundle with the plugin manager, pointing it at this directory:
+Install the bundle with the plugin manager, pointing it at this directory or at
+the tarball asset from a [GitHub Release](https://github.com/xurunxin/dsh-llm-model-tuning/releases/latest):
 
 ```
-plugin_manager  action: install_bundle  target: <absolute path to this package>
+plugin_manager  action: install_bundle  target: <absolute path to this package or release .tgz>
 ```
 
 That performs the package installation and bundle selection itself — it adds the
@@ -273,10 +358,31 @@ package to `dsh.profile.bundles` because it declares `dsh.bundle.patch`. Do not
 hand-edit the profile's `package.json` or `cordis.patch.yml`, and do not run a
 package manager in the profile directory.
 
-The install is a **symlink** to this directory, so later edits here are picked up
-without reinstalling. A freshly installed bundle can activate through HMR; a
+Installing from this directory is a **symlink**, so later edits here are picked
+up without reinstalling. A freshly installed bundle can activate through HMR; a
 replaced one needs a profile restart to load a fresh JavaScript module
-generation.
+generation. Installing from a release tarball gives a profile-owned package
+that the **插件更新** panel can replace with newer published releases.
+
+### 发布流程 — publishing a release
+
+`.github/workflows/release.yml` publishes a GitHub Release when a version tag
+`v<package.json version>` is pushed (or when the workflow is dispatched with an
+existing tag). It verifies the tag against `package.json`, runs the test suite,
+runs `npm pack`, writes `SHA256SUMS.txt`, and creates the release with both
+assets. To cut a release:
+
+```sh
+# after bumping package.json and merging the change to main
+git tag v1.10.0
+git push origin v1.10.0
+gh run watch --repo xurunxin/dsh-llm-model-tuning
+gh release view v1.10.0 --repo xurunxin/dsh-llm-model-tuning
+```
+
+The release must be stable (not a prerelease) because the updater reads
+GitHub's `/releases/latest` endpoint. Never reuse a tag with a different
+package version; the workflow fails before publishing if they disagree.
 
 ## Compatibility with DSH updates
 
@@ -421,6 +527,10 @@ per-pair acknowledgement.
   一键安装 Tailscale (winget / official MSI / Homebrew / install.sh, see above).
   The Host process must be able to run it. Connecting needs a Tailscale auth
   key or an existing `tailscale login`.
+- The GitHub Releases update panel needs outbound HTTPS to `api.github.com` and
+  `github.com`; installing needs DSH's optional `pluginManager` service.
+  Checking remains available without it, but the Host reports `canInstall:
+  false`. GitHub's unauthenticated API applies its standard rate limits.
 
 ## What the card does with your document
 
@@ -436,20 +546,21 @@ per-pair acknowledgement.
 npm test
 ```
 
-Eleven suites, all offline, no dependencies to install:
+Twelve suites, all offline, no dependencies to install:
 
 | Suite | What it proves |
 | --- | --- |
-| `test/harness.mjs` | The card's own behaviour, driven through its real controls against a faithful settings-op simulator. Includes custom reasoning levels with an empty Off (`off: null`) and a typed Off API value, the selection dialog (default-all-checked, `新增`/`覆盖` badges, search, 全选/取消全选, cancel/Escape), selected-only importing, managed-field overwrite *and* clearing, idempotent re-import, `modelOverrides` skip behaviour, the failure/no-write paths, a rejection-never-reported-as-success case, the models.dev completion display, and the adaptive dialog width (380 px floor → growth → 920 px cap, search never resizing, no truncation). Also the Tailscale panel: its footer registration, status rendering, auth-key connect request, and failure display. |
+| `test/harness.mjs` | The card's own behaviour, driven through its real controls against a faithful settings-op simulator. Includes custom reasoning levels with an empty Off (`off: null`) and a typed Off API value, the selection dialog (default-all-checked, `新增`/`覆盖` badges, search, 全选/取消全选, cancel/Escape), selected-only importing, managed-field overwrite *and* clearing, idempotent re-import, `modelOverrides` skip behaviour, the failure/no-write paths, a rejection-never-reported-as-success case, the models.dev completion display, and the adaptive dialog width (380 px floor → growth → 920 px cap, search never resizing, no truncation). Also the Tailscale panel (registration, status, auth-key connect, install/uninstall, failures) and the **插件更新** panel: mount check, release notes, update/reinstall/refresh actions, retryable failures, and unavailable-installer state. |
 | `test/modelsdev.mjs` | The pure models.dev module: catalog index, smart matching of decorated ids (`xxx/gpt-6.1-sol`, `cn:deepseek-flash`, `cn:kimi-k3-1` local-suffix aliases, dotted versions, canonical ids, display names, ambiguity/authoritative-vendor resolution, false-positive guards), fill-only-missing enrichment, modality filtering, reasoning mappings (`none`→`off:null`, toggle, toggle-only, `reasoning:false`, unsupported values), malformed catalogs, and the summary shape. |
 | `test/magpie.mjs` | The mapping module against the saved live 28-model Magpie listing, plus WorkBuddy-shaped entries: capacities, modalities (`modalities.input`/`attachments`/`supports_images`), reasoning levels (`supported_reasoning_levels`/`reasoning_levels`/`reasoning_supported_efforts`), `only_reasoning`/`supports_reasoning` handling, `ultra`/`pdf` skips, both envelopes, malformed input. |
 | `test/tailscale.mjs` | The Tailscale Host module with an injected command runner: `status --json` parsing and failure shapes, the credentials-record settings (no key in the summary), the exact argv of `up` (key via a `file:` arg), `set --hostname`, `set --accept-routes`, `down` and `logout`, and the 400 refusal when a login-required machine has no key. |
 | `test/tailscale-install.mjs` | The one-click install/uninstall module with an injected runner and fetch: the platform dispatch and exact command for each branch (winget, the elevated MSI fallback, Homebrew cask, Linux install script / package managers), the winget and download failure messages, and the 400 unsupported-platform path. |
 | `test/autocomplete.mjs` | The fallback models.dev completion: a sparse `models` entry is completed and only the affected provider list is written with the descriptor revision; a disclosed value wins; a complete list is not written; an unmatched model is left alone; a stale revision is swallowed; the listener reacts to `settings/document-updated` for the pi-ai namespace. |
-| `test/host-harness.mjs` | Both Host route handlers with a stubbed `ctx` and stubbed `fetch`: success shape, 400 unknown provider, 502 upstream failure, authorization header, route path/methods/body mode, URL-routed catalog stubs for sparse listings, WorkBuddy-shaped listings mapped and completed end-to-end, models.dev failure/timeout tolerance, `enrich:false`, catalog-cache reuse, injected-catalog discovery, and the Tailscale route's status/save/forget/connect/install/uninstall/unknown-action answers. |
+| `test/updater.mjs` | Pure updater rules: SemVer precedence and tag parsing, expected release asset selection, rejection of drafts/prereleases/malformed tags/untrusted download URLs, GitHub API error mapping and timeout, checksum parsing, `DSH_HOME` cache location, verified-tarball caching/reuse, checksum mismatch refusal, and the required manifest/conflicting-digest guards. |
+| `test/host-harness.mjs` | All three Host route handlers with a stubbed `ctx` and stubbed `fetch`: model-import success/failure shapes, headers, URL-routed catalog completion and error tolerance; Tailscale status/save/forget/connect/install/uninstall; update checks (newer, cached, refresh, up-to-date reinstall, no plugin manager), verified download → `pluginManager.installBundle` handoff with expected name/version, cache reuse, refusal of downgrade/same-version without force, and plugin-manager failure/idempotent answers. |
 | `test/integration.mjs` | The **exact section the card wrote** is accepted by the **real** `llm-pi-ai` `Config` schema — including a typed non-empty Off value (`off: "none"`), a section written after an import confirmed through the selection dialog, an idempotent second import, a managed-field overwrite that clears a no-longer-disclosed value, and an imported `modelOverrides` update. |
 | `test/conformance.mjs` | Document shapes (including an Off level carrying its own API value), and the refusals the card reproduces, checked against that same real schema. |
-| `test/bundle-contract.mjs` | The bundle satisfies the loader's registration protocol and requires nothing outside the module baseline. |
+| `test/bundle-contract.mjs` | The bundle satisfies the loader's registration protocol, requires nothing outside the module baseline, and declares the updater module export. |
 | `test/compatibility.mjs` | The manifest's `engines.dsh` range admits every supported and upcoming DSH runtime (prereleases included, through 0.4.0-rc.1), no exact DSH peer pin can go stale, the Node floor covers the next runtime, and the client still injects the current settings transport. Set `DSH_COMPAT_VERSIONS` to check a freshly pushed build. |
 
 The schema-checked suites need an installed `@deepseek-ai/dsh-llm-pi-ai` to
@@ -478,3 +589,4 @@ The last assertions in `conformance.mjs` are informative on purpose: the real sc
 - The API key stays on the Host: it is resolved from `apiKeyEnv` through the credentials service, used for one request header, and never returned, logged, or shown in an error message.
 - **Tailscale is machine-wide.** The panel drives the local `tailscale` CLI and its current login: `tailscale up` / `set` / `down` / `logout` change this machine's connection for every application. It does not create a tailnet or an auth key (make those in the Tailscale admin console) and does not manage ACLs or other nodes. A failed `tailscale up` (expired key, ACL, …) is reported with the CLI's own text (key redacted). The auth key and options are kept in the `llm-model-tuning/tailscale` credentials record, not in settings.
 - **One-click install/uninstall needs the machine's cooperation.** The install or uninstall runs an OS-level installer: Windows shows a UAC prompt (the elevation path is verified by construction, not by a live run), the Windows MSI fallback downloads ~170 MB, macOS needs Homebrew, and Linux runs the official install script through `sh` (installing usually needs root). Commands run with a 15-minute deadline, and a failure returns the command's bounded stderr. The buttons never install anything without a click on the panel.
+- **Self-update follows GitHub Releases only.** The update feed is fixed to this repository's public latest stable release and its `npm pack` tarball; prereleases, branches, arbitrary URLs and downgrades are not installed. GitHub availability, the release publisher's account security, and SHA-256 integrity are the trust boundary. Installed release profiles depend on the verified tarball kept under the DSH cache directory; deleting that cache requires reinstalling from a release. DSH without `pluginManager` reports the latest release but cannot install it from the panel.
