@@ -259,21 +259,28 @@ The Host's `lib/updater.js` implements the pure check/verification rules:
    refuses installation and leaves no cached tarball. Verified bytes are cached
    at `$DSH_HOME/cache/dsh-llm-model-tuning/releases/<tarball>` (fallback
    `~/.dsh/cache/...`; `DSH_HOME` wins when set).
-4. Hand the verified local tarball path to DSH's optional `pluginManager` service
-   through `ctx.get("pluginManager")`:
+4. Through DSH's optional `pluginManager` service (`ctx.get("pluginManager")`)
+   and an HMR-enabled profile, read the current source with `listBundles`, remove
+   the running copy with `removeBundle`, then install the verified local tarball:
 
    ```js
+   await pluginManager.removeBundle("dsh-llm-model-tuning")
    await pluginManager.installBundle(artifact.path, {
      expected: { name: "dsh-llm-model-tuning", version: latest.version },
      enabled: true,
    })
    ```
 
-   The plugin manager updates the profile dependency and `node_modules`, checks
-   the installed package name/version, and applies its normal HMR reload. No
-   manual profile edit or separate package-manager invocation is needed. A
-   target version installed while DSH runs without HMR answers
-   `restart-required` and the panel tells the user to restart DSH.
+   Removing first is deliberate: pnpm can leave an existing directory link (and
+   its `link:` lockfile entry) in place when a same-name tarball is added over
+   it, which would report success while still running the workspace files. A
+   clean removal makes `node_modules` contain the extracted release tarball and
+   records the cached `.tgz` as the profile dependency. The plugin manager checks
+   the installed package name/version and applies its normal HMR reload. No
+   manual profile edit or separate package-manager invocation is needed. If the
+   new copy fails to install or apply, the Host reinstalls the previous source
+   and reports whether the rollback succeeded. Profiles without HMR are reported
+   as not installable in place; install the Release tarball manually instead.
 
 The route accepts:
 
@@ -287,9 +294,10 @@ the short cache. `install` always re-checks GitHub, refuses a same-version
 install unless `force: true`, and never downgrades. A successful install answers
 `application: "applied"` or `"restart-required"`, the from/to versions, the
 installed version and the verified artifact's SHA-256 and size. A failure answers
-`{ "ok": false, "code": "…", "message": "…" }`. If the Host has no
-`pluginManager`, check still reports the available release (`canInstall: false`)
-and the panel shows the reason instead of an update button.
+`{ "ok": false, "code": "…", "message": "…" }`. If the Host has no usable
+`pluginManager` (or its HMR/remove/install/list interfaces are absent), check
+still reports the available release (`canInstall: false`) and the panel shows
+the reason instead of an update button.
 
 **Network and security.** The updater needs outbound HTTPS to `api.github.com`
 and `github.com`. The unauthenticated GitHub API allows 60 requests per hour per
@@ -528,8 +536,9 @@ per-pair acknowledgement.
   The Host process must be able to run it. Connecting needs a Tailscale auth
   key or an existing `tailscale login`.
 - The GitHub Releases update panel needs outbound HTTPS to `api.github.com` and
-  `github.com`; installing needs DSH's optional `pluginManager` service.
-  Checking remains available without it, but the Host reports `canInstall:
+  `github.com`; installing needs DSH's optional `pluginManager` service and an
+  HMR-enabled profile so the running copy can be removed and replaced live.
+  Checking remains available without them, but the Host reports `canInstall:
   false`. GitHub's unauthenticated API applies its standard rate limits.
 
 ## What the card does with your document
@@ -557,7 +566,7 @@ Twelve suites, all offline, no dependencies to install:
 | `test/tailscale-install.mjs` | The one-click install/uninstall module with an injected runner and fetch: the platform dispatch and exact command for each branch (winget, the elevated MSI fallback, Homebrew cask, Linux install script / package managers), the winget and download failure messages, and the 400 unsupported-platform path. |
 | `test/autocomplete.mjs` | The fallback models.dev completion: a sparse `models` entry is completed and only the affected provider list is written with the descriptor revision; a disclosed value wins; a complete list is not written; an unmatched model is left alone; a stale revision is swallowed; the listener reacts to `settings/document-updated` for the pi-ai namespace. |
 | `test/updater.mjs` | Pure updater rules: SemVer precedence and tag parsing, expected release asset selection, rejection of drafts/prereleases/malformed tags/untrusted download URLs, GitHub API error mapping and timeout, checksum parsing, `DSH_HOME` cache location, verified-tarball caching/reuse, checksum mismatch refusal, and the required manifest/conflicting-digest guards. |
-| `test/host-harness.mjs` | All three Host route handlers with a stubbed `ctx` and stubbed `fetch`: model-import success/failure shapes, headers, URL-routed catalog completion and error tolerance; Tailscale status/save/forget/connect/install/uninstall; update checks (newer, cached, refresh, up-to-date reinstall, no plugin manager), verified download → `pluginManager.installBundle` handoff with expected name/version, cache reuse, refusal of downgrade/same-version without force, and plugin-manager failure/idempotent answers. |
+| `test/host-harness.mjs` | All three Host route handlers with a stubbed `ctx` and stubbed `fetch`: model-import success/failure shapes, headers, URL-routed catalog completion and error tolerance; Tailscale status/save/forget/connect/install/uninstall; update checks (newer, cached, refresh, up-to-date reinstall, no plugin manager/HMR), verified download → `removeBundle` → `installBundle` handoff with expected name/version, cache reuse, refusal of downgrade/same-version without force, removal failure, install failure diagnostics, and rollback (including rollback failure). |
 | `test/integration.mjs` | The **exact section the card wrote** is accepted by the **real** `llm-pi-ai` `Config` schema — including a typed non-empty Off value (`off: "none"`), a section written after an import confirmed through the selection dialog, an idempotent second import, a managed-field overwrite that clears a no-longer-disclosed value, and an imported `modelOverrides` update. |
 | `test/conformance.mjs` | Document shapes (including an Off level carrying its own API value), and the refusals the card reproduces, checked against that same real schema. |
 | `test/bundle-contract.mjs` | The bundle satisfies the loader's registration protocol, requires nothing outside the module baseline, and declares the updater module export. |
@@ -589,4 +598,4 @@ The last assertions in `conformance.mjs` are informative on purpose: the real sc
 - The API key stays on the Host: it is resolved from `apiKeyEnv` through the credentials service, used for one request header, and never returned, logged, or shown in an error message.
 - **Tailscale is machine-wide.** The panel drives the local `tailscale` CLI and its current login: `tailscale up` / `set` / `down` / `logout` change this machine's connection for every application. It does not create a tailnet or an auth key (make those in the Tailscale admin console) and does not manage ACLs or other nodes. A failed `tailscale up` (expired key, ACL, …) is reported with the CLI's own text (key redacted). The auth key and options are kept in the `llm-model-tuning/tailscale` credentials record, not in settings.
 - **One-click install/uninstall needs the machine's cooperation.** The install or uninstall runs an OS-level installer: Windows shows a UAC prompt (the elevation path is verified by construction, not by a live run), the Windows MSI fallback downloads ~170 MB, macOS needs Homebrew, and Linux runs the official install script through `sh` (installing usually needs root). Commands run with a 15-minute deadline, and a failure returns the command's bounded stderr. The buttons never install anything without a click on the panel.
-- **Self-update follows GitHub Releases only.** The update feed is fixed to this repository's public latest stable release and its `npm pack` tarball; prereleases, branches, arbitrary URLs and downgrades are not installed. GitHub availability, the release publisher's account security, and SHA-256 integrity are the trust boundary. Installed release profiles depend on the verified tarball kept under the DSH cache directory; deleting that cache requires reinstalling from a release. DSH without `pluginManager` reports the latest release but cannot install it from the panel.
+- **Self-update follows GitHub Releases only.** The update feed is fixed to this repository's public latest stable release and its `npm pack` tarball; prereleases, branches, arbitrary URLs and downgrades are not installed. GitHub availability, the release publisher's account security, and SHA-256 integrity are the trust boundary. Installed release profiles depend on the verified tarball kept under the DSH cache directory; deleting that cache requires reinstalling from a release. DSH without `pluginManager` or without HMR reports the latest release but cannot install it from the panel.
