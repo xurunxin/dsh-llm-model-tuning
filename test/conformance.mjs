@@ -98,6 +98,20 @@ check("declaring no reasoning at all (`false`)", (Config) => {
   return validate(Config, section)
 })
 
+check("an Off level can carry its own API value", (Config) => {
+  const section = {
+    providers: {
+      exampleGateway: {
+        apiKeyEnv: "MY_GATEWAY_API_KEY",
+        api: "openai-completions",
+        baseURL: "http://x/v1",
+        models: [{ id: "auto", reasoningEfforts: { off: "none", high: "high" } }],
+      },
+    },
+  }
+  return validate(Config, section)
+})
+
 /* ---- the refusals the card reproduces must also be refusals for the schema -- */
 
 check("REFUSED: a level beyond off with an empty wire value", (Config) => {

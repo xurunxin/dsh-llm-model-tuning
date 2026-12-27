@@ -6,13 +6,13 @@ Adds a per-model **reasoning-effort** and **multimodal input** editor to every c
 
 When that listing does not disclose a model's details — a bare OpenAI-style `{"id":…}` row, or one that names only a context window — the Host **completes the missing settings from [models.dev](https://models.dev/)**, matching decorated ids such as `xxx/gpt-6.1-sol`, `cn:deepseek-flash` or `cn:kimi-k3-1` to their catalog model instead of guessing from the raw string. Gateways that spell model detail differently are understood too: WorkBuddy-style `attachments`/`supports_images` feed `input`, and `reasoning_supported_efforts`/`supports_reasoning`/`only_reasoning` feed `reasoningEfforts`, so a WorkBuddy import carries the modalities and reasoning the gateway itself spells out even when the catalog is unreachable. The completion is shown in the dialog (`补全` badges and a summary line), never overrides what the gateway itself disclosed, and a models.dev outage only costs the completion — the import still succeeds. The selection dialog also **sizes itself to the model names** it lists, so a long id or display name is readable in full instead of hidden behind an ellipsis.
 
-> **Requires dsh 0.1.7 or newer.** This card writes settings through the `configForms` service; the older `settingsScope` service was removed in 0.1.7. The gateway import additionally uses the Connection exact Fetch-route registry (`ctx.connection.fetch.register`). The manifest declares that floor as `engines.dsh: ">=0.1.7"`, which DSH evaluates with prereleases included — see [Compatibility with DSH updates](#compatibility-with-dsh-updates).
+> **Requires dsh 0.1.7 or newer; verified against 0.4.0-rc.1.** This card writes settings through the `configForms` service; the older `settingsScope` service was removed in 0.1.7. The gateway import additionally uses the Connection exact Fetch-route registry (`ctx.connection.fetch.register`). The manifest declares that floor as `engines.dsh: ">=0.1.7"`, which DSH evaluates with prereleases included — see [Compatibility with DSH updates](#compatibility-with-dsh-updates).
 
 Reasoning effort is a *per-model* capability — the models under one provider disagree about it, so a provider-scoped control could only be set to a value some of them reject. This plugin keeps a per-model editor with its own granularity (including the wire spelling each level sends) and adds the gateway import that the shipped editor does not perform: it lists the route's own model entries, lets you choose which gateway models to add or overwrite, and edits two fields on each:
 
 | Field | Meaning |
 | --- | --- |
-| `reasoningEfforts` | Which effort levels the model offers, and the wire spelling each one sends. `false` declares a non-reasoning model; absent inherits the installed catalog. |
+| `reasoningEfforts` | Which effort levels the model offers, and the wire spelling each one sends. `off` may omit its value or carry its own (for example `none`); `false` declares a non-reasoning model; absent inherits the installed catalog. |
 | `input` | Which request modalities the model accepts (`text`, `image`). Absent inherits the installed catalog. |
 
 It also edits the route-level `defaultInput` fallback, which is what makes a gateway serving vision models the catalog does not describe usable.
@@ -59,6 +59,10 @@ Confirming the dialog merges **only the selected** candidates:
 - Re-importing the same listing with everything selected is **idempotent**: no duplicates, stable model order, and the draft ends up unchanged — the saved section stays identical without needing another save.
 
 A successful attempt reports `已导入 N 个模型（新增 X、覆盖 Y）`, where `N` counts the selected candidates that produced an entry; the Host's per-model notes follow as `网关提示：…`. A gateway that returns nothing importable reports a warning instead.
+
+### Off 的可选 API 参数值 — DSH 0.4.0-rc.1 alignment
+
+DSH 0.4.0-rc.1 makes the Off row's API-value field editable in the shipped Models editor. This card's custom-level editor works the same way: leave Off's value empty to store `off: null` (the protocol's own off instruction where it has one, otherwise nothing is sent), or enter a value such as `none` to store and send `off: none` verbatim. The field's placeholder is `可选` and the help text beside the level list states this rule. A custom set still needs at least one level besides Off.
 
 ## 缺失模型详情时自动补全 — models.dev enrichment
 
@@ -288,9 +292,9 @@ bundle version.
 
 | What this bundle declares | Why it survives an update |
 | --- | --- |
-| `engines.dsh: ">=0.1.7"` | A floor with no upper bound, so the 0.2.x and 0.3.x nightly prereleases (verified against `0.2.1-rc.5`, `0.2.2-rc.1`, `0.2.2-rc.5` and `0.3.0-rc.1`) and later runtimes are admitted. |
-| No `@deepseek-ai/dsh*` peer dependency | No exact build pin can go stale. The only peer is `@deepseek-ai/cordis: ^4.0.1`, which covers the 4.0.5 runtime, the 4.1.x runtime of 0.2.2 and the 4.2.x runtime of 0.3.0. |
-| `engines.node: ">=20"` | Covers the Node 24 runtime that 0.3.0 requires (24.22.3 or newer in the 24.x line). |
+| `engines.dsh: ">=0.1.7"` | A floor with no upper bound, so the 0.2.x, 0.3.x and 0.4.x prereleases (verified against `0.2.1-rc.5`, `0.2.2-rc.1`, `0.2.2-rc.5`, `0.3.0-rc.1`, `0.3.0-rc.4`, `0.3.0-rc.5` and `0.4.0-rc.1`) and later runtimes are admitted. |
+| No `@deepseek-ai/dsh*` peer dependency | No exact build pin can go stale. The only peer is `@deepseek-ai/cordis: ^4.0.1`, which covers the 4.0.5 runtime, the 4.1.x runtime of 0.2.2, the 4.2.x runtime of 0.3.0 and the 4.3.x runtime of 0.4.0-rc.1. |
+| `engines.node: ">=20"` | Covers the Node 24 runtime that 0.3.0 and 0.4.0 require (24.22.3 or newer in the 24.x line; older supported DSH releases can still use Node 20 or 22). |
 
 The API surfaces this plugin uses were compared between 0.2.1-rc.5 and
 0.2.2-rc.1: `dsh-client-ui-settings`' `configForms` service (including
@@ -329,14 +333,45 @@ props (it themes through CSS custom properties). The 0.3.0 image-budget fields
 losing its default) are route-level settings this card does not edit; reach them
 from `settings.yaml`.
 
+### 0.4.0-rc.1: editable Off value, pi-ai 1.11.0, and auxiliary models
+
+DSH 0.4.0-rc.1 adds auxiliary-model settings and upgrades its pi-ai adapter to
+1.11.0. The changes that reach this card are:
+
+- **Off may carry its own API value.** The shipped reasoning editor no longer
+  disables the Off row's value field. The adapter already accepted `off: null`
+  (no value of its own; the protocol's off instruction where it has one) and a
+  non-empty string (sent verbatim by protocols that accept a value). The card
+  already wrote both shapes; its Off placeholder and help text now follow the
+  shipped editor: `可选` and an explanation of the empty-versus-typed rule. The
+  real-schema suites cover `off: "none"` as well as `off: null`.
+- **pi-ai 1.11.0 changes the installed model catalog.** DSH's
+  `pi-ai-1-11-model-catalog` upgrade guide lists removed model ids, lowered
+  capacities and dropped reasoning levels. The plugin neither copies that
+  catalog into settings nor rewrites explicit model choices: `models.dev`
+  completion fills only absent fields on `models` entries and never edits
+  `modelOverrides`. Review stored `cordis.patch.yml` and model lists that name
+  a catalog entry or level removed by pi-ai 1.11.0, as the DSH guide describes.
+- **The surfaces this bundle uses are unchanged.** The
+  `settings.models.provider-card` and `settings.models.footer` slots have the
+  same keys and owner props; the footer simply follows the new auxiliary-model
+  area. `configForms.whileServed/get`, `settings.describe/mutate`,
+  `credentials.resolve` and exact Connection Fetch routes keep their contracts.
+  DSH's own settings plugin now injects `remote:settings` internally, but this
+  plugin uses no dotted associated service key: its client injects `slots` and
+  `configForms`, its Host `settings`, `credentials` and `connection`, and its
+  only event subscription is the two-argument
+  `ctx.on('settings/document-updated', listener)` (no deprecated boolean
+  prepend option).
+
 To check the card's output against the **next runtime's real adapter schema**,
 install that adapter in a scratch directory and point the two schema-checked
-suites at it (both suites pass against `0.2.2-rc.5` and `0.3.0-rc.1`; on Windows replace
+suites at it (both suites pass against `0.3.0-rc.1` and `0.4.0-rc.1`; on Windows replace
 `/tmp/dsh-next` with a path such as `%TEMP%\dsh-next`):
 
 ```sh
 npm install --prefix /tmp/dsh-next --no-save --ignore-scripts \
-  @deepseek-ai/dsh-llm-pi-ai@0.3.0-rc.1
+  @deepseek-ai/dsh-llm-pi-ai@0.4.0-rc.1
 DSH_PI_AI_DIR=/tmp/dsh-next node test/integration.mjs
 DSH_PI_AI_DIR=/tmp/dsh-next node test/conformance.mjs
 ```
@@ -345,7 +380,7 @@ DSH_PI_AI_DIR=/tmp/dsh-next node test/conformance.mjs
 plugin update after a new DSH build, run it with that runtime version:
 
 ```sh
-DSH_COMPAT_VERSIONS=0.2.2-rc.5,0.3.0-rc.1 npm test
+DSH_COMPAT_VERSIONS=0.4.0-rc.1 npm test
 ```
 
 For **other** bundles in the profile, upgrade them to the version that matches
@@ -364,9 +399,10 @@ per-pair acknowledgement.
   `test/bundle-contract.mjs` guards against that regression). The gateway import
   additionally needs the Connection exact Fetch-route registry
   (`ctx.connection.fetch.register`), which the same runtime provides. Verified
-  against the installed `0.2.1-rc.5` and the published `0.2.2-rc.1` packages;
-  `test/compatibility.mjs` guards that the declared range keeps admitting newly
-  pushed runtimes. See [Compatibility with DSH updates](#compatibility-with-dsh-updates).
+  against the installed `0.3.0-rc.4` adapter, the published `0.4.0-rc.1`
+  adapter schema, and a live `0.4.0-rc.1` Web host; `test/compatibility.mjs`
+  guards that the declared range keeps admitting newly pushed runtimes. See
+  [Compatibility with DSH updates](#compatibility-with-dsh-updates).
 - The `llm-pi-ai` adapter must be composed, since it owns the settings namespace
   this card edits and the provider profiles the import route reads. The card
   follows it with `configForms.whileServed`, so a deployment without that
@@ -404,17 +440,17 @@ Eleven suites, all offline, no dependencies to install:
 
 | Suite | What it proves |
 | --- | --- |
-| `test/harness.mjs` | The card's own behaviour, driven through its real controls against a faithful settings-op simulator. Includes the selection dialog (default-all-checked, `新增`/`覆盖` badges, search, 全选/取消全选, cancel/Escape), selected-only importing, managed-field overwrite *and* clearing, idempotent re-import, `modelOverrides` skip behaviour, the failure/no-write paths, a rejection-never-reported-as-success case, the models.dev completion display, and the adaptive dialog width (380 px floor → growth → 920 px cap, search never resizing, no truncation). Also the Tailscale panel: its footer registration, status rendering, auth-key connect request, and failure display. |
+| `test/harness.mjs` | The card's own behaviour, driven through its real controls against a faithful settings-op simulator. Includes custom reasoning levels with an empty Off (`off: null`) and a typed Off API value, the selection dialog (default-all-checked, `新增`/`覆盖` badges, search, 全选/取消全选, cancel/Escape), selected-only importing, managed-field overwrite *and* clearing, idempotent re-import, `modelOverrides` skip behaviour, the failure/no-write paths, a rejection-never-reported-as-success case, the models.dev completion display, and the adaptive dialog width (380 px floor → growth → 920 px cap, search never resizing, no truncation). Also the Tailscale panel: its footer registration, status rendering, auth-key connect request, and failure display. |
 | `test/modelsdev.mjs` | The pure models.dev module: catalog index, smart matching of decorated ids (`xxx/gpt-6.1-sol`, `cn:deepseek-flash`, `cn:kimi-k3-1` local-suffix aliases, dotted versions, canonical ids, display names, ambiguity/authoritative-vendor resolution, false-positive guards), fill-only-missing enrichment, modality filtering, reasoning mappings (`none`→`off:null`, toggle, toggle-only, `reasoning:false`, unsupported values), malformed catalogs, and the summary shape. |
 | `test/magpie.mjs` | The mapping module against the saved live 28-model Magpie listing, plus WorkBuddy-shaped entries: capacities, modalities (`modalities.input`/`attachments`/`supports_images`), reasoning levels (`supported_reasoning_levels`/`reasoning_levels`/`reasoning_supported_efforts`), `only_reasoning`/`supports_reasoning` handling, `ultra`/`pdf` skips, both envelopes, malformed input. |
 | `test/tailscale.mjs` | The Tailscale Host module with an injected command runner: `status --json` parsing and failure shapes, the credentials-record settings (no key in the summary), the exact argv of `up` (key via a `file:` arg), `set --hostname`, `set --accept-routes`, `down` and `logout`, and the 400 refusal when a login-required machine has no key. |
 | `test/tailscale-install.mjs` | The one-click install/uninstall module with an injected runner and fetch: the platform dispatch and exact command for each branch (winget, the elevated MSI fallback, Homebrew cask, Linux install script / package managers), the winget and download failure messages, and the 400 unsupported-platform path. |
 | `test/autocomplete.mjs` | The fallback models.dev completion: a sparse `models` entry is completed and only the affected provider list is written with the descriptor revision; a disclosed value wins; a complete list is not written; an unmatched model is left alone; a stale revision is swallowed; the listener reacts to `settings/document-updated` for the pi-ai namespace. |
 | `test/host-harness.mjs` | Both Host route handlers with a stubbed `ctx` and stubbed `fetch`: success shape, 400 unknown provider, 502 upstream failure, authorization header, route path/methods/body mode, URL-routed catalog stubs for sparse listings, WorkBuddy-shaped listings mapped and completed end-to-end, models.dev failure/timeout tolerance, `enrich:false`, catalog-cache reuse, injected-catalog discovery, and the Tailscale route's status/save/forget/connect/install/uninstall/unknown-action answers. |
-| `test/integration.mjs` | The **exact section the card wrote** is accepted by the **real** `llm-pi-ai` `Config` schema — including a section written after an import confirmed through the selection dialog, an idempotent second import, a managed-field overwrite that clears a no-longer-disclosed value, and an imported `modelOverrides` update. |
-| `test/conformance.mjs` | Document shapes, and the refusals the card reproduces, checked against that same real schema. |
+| `test/integration.mjs` | The **exact section the card wrote** is accepted by the **real** `llm-pi-ai` `Config` schema — including a typed non-empty Off value (`off: "none"`), a section written after an import confirmed through the selection dialog, an idempotent second import, a managed-field overwrite that clears a no-longer-disclosed value, and an imported `modelOverrides` update. |
+| `test/conformance.mjs` | Document shapes (including an Off level carrying its own API value), and the refusals the card reproduces, checked against that same real schema. |
 | `test/bundle-contract.mjs` | The bundle satisfies the loader's registration protocol and requires nothing outside the module baseline. |
-| `test/compatibility.mjs` | The manifest's `engines.dsh` range admits every supported and upcoming DSH runtime (prereleases included), no exact DSH peer pin can go stale, the Node floor covers the next runtime, and the client still injects the current settings transport. Set `DSH_COMPAT_VERSIONS` to check a freshly pushed build. |
+| `test/compatibility.mjs` | The manifest's `engines.dsh` range admits every supported and upcoming DSH runtime (prereleases included, through 0.4.0-rc.1), no exact DSH peer pin can go stale, the Node floor covers the next runtime, and the client still injects the current settings transport. Set `DSH_COMPAT_VERSIONS` to check a freshly pushed build. |
 
 The schema-checked suites need an installed `@deepseek-ai/dsh-llm-pi-ai` to
 compare against. `test/dsh-adapter.mjs` locates one from `DSH_PROFILE_DIR`,

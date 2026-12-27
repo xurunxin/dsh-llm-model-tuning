@@ -567,7 +567,7 @@ function setKind(row, label) {
 
 /** Whether a placeholder belongs to a reasoning level's API-value field. */
 function isApiValuePlaceholder(placeholder) {
-  return typeof placeholder === "string" && (placeholder === "API 参数值" || placeholder === "关闭思考")
+  return typeof placeholder === "string" && ["API 参数值", "可选", "关闭思考"].includes(placeholder)
 }
 
 /**
@@ -1425,6 +1425,38 @@ check("writes custom reasoning levels and modalities onto the models list", asyn
   assertEqual(written.contextWindow, 168000, "unrelated model fields preserved")
   assertEqual(written.compat, { supportsStore: true }, "unmanaged raw fields preserved")
   assertEqual(models[1].maxTokens, 128000, "unrelated rows preserved")
+})
+
+check("lets the Off level carry its own optional API value", async () => {
+  const handle = boot()
+  let { tree, row } = expandModel(handle, 0)
+  setKind(row, "自定义档位")
+  tree = handle.draw()
+  row = modelRows(tree)[0]
+  click(addLevelButton(row))
+  tree = handle.draw()
+  row = modelRows(tree)[0]
+
+  let off = levelRowEntries(tree, row).find((entry) => entry.level === "off")
+  assert(off !== undefined, "the custom editor has an off level")
+  assertEqual(off.input.props.placeholder, "可选", "the Off API value is presented as optional")
+  assertEqual(off.input.props.disabled, false, "the Off API value is editable")
+  assert(textOf(row).includes("它的 API 参数值可以留空"), "the help explains that Off may omit its value")
+  assert(textOf(row).includes("协议没有则不发送"), "the help explains the protocol fallback")
+
+  off.input.props.onChange({ target: { value: "none" }, currentTarget: { value: "none" }, preventDefault() {} })
+  tree = handle.draw()
+  row = modelRows(tree)[0]
+  off = levelRowEntries(tree, row).find((entry) => entry.level === "off")
+  assertEqual(off.input.props.value, "none", "the editor keeps the typed Off API value")
+  click(button(tree, "保存"))
+  await settle(() => handle.form.calls.length > 0)
+
+  assertEqual(
+    storedProfile(handle).models[0].reasoningEfforts,
+    { off: "none", high: "high" },
+    "a typed Off API value is written as its own wire spelling, not collapsed to null",
+  )
 })
 
 check("reverting a control to inherit removes the stored field", async () => {
